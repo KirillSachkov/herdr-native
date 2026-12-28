@@ -96,15 +96,26 @@ def exercise(area, name, wsl, system):
                check=True, env=host, timeout=90)
         confirm_install()
         guest(wsl, name, host, "")
-        check("windows::tests::the_linux_connector_checks_the_installed_command_in_a_unicode_home",
-              env, ["-p", "refresh", "--lib"])
+        # The connector and the agent own independent profiles. Preserve
+        # failures from either check while exercising both on this guest.
+        failures = []
+
+        def trial(case, args):
+            confirm_install()
+            try:
+                check(case, env, args)
+            except sp.CalledProcessError:
+                failures.append(case)
+
+        trial("windows::tests::the_linux_connector_checks_the_installed_command_in_a_unicode_home",
+              ["-p", "refresh", "--lib"])
         sp.run(["cargo", "test", "--locked", *OPTIONS, "-p", "herdr-app", "--features",
                 "herdr-app/native", "--test", "native_clipboard"], timeout=180, check=True,
                env=dict(env, HERDR_NATIVE_CLIPBOARD="github-hosted"))
         if not (area / "clipboard").is_dir():
             raise RuntimeError("The GPUI clipboard transfer did not run")
         agent = "wsl::a_selected_linux_agent_handles_files_images_and_replies"
-        check(agent, env, ["-p", "engine", "--test", "windows"])
+        trial(agent, ["-p", "engine", "--test", "windows"])
 
         confirm_install()
         # Change only this guest, then verify the same transfer on a custom
@@ -118,7 +129,9 @@ printf '[automount]\\nroot = /volumes/\\n' >/etc/wsl.conf
         confirm_install()
         sp.run([wsl, "--terminate", name], env=host, check=True, timeout=30)
         guest(wsl, name, host, "volumes")
-        check(agent, env, ["-p", "engine", "--test", "windows"])
+        trial(agent, ["-p", "engine", "--test", "windows"])
+        if failures:
+            raise RuntimeError(f"Failed WSL checks: {failures}")
     finally:
         if name in distributions():
             confirm_install()

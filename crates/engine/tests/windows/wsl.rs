@@ -128,7 +128,7 @@ fail() { printf '%s' "$1" > "$disk/failure"; exit 1; }
 [ "$WSL_DISTRO_NAME" = "$(cat "$dir/owner")" ] || fail 'Unexpected WSL distribution'
 [ -z "${OPENAI_API_KEY-}${ANTHROPIC_API_KEY-}${GITHUB_TOKEN-}" ] || fail 'Unexpected token forwarding'
 [ "$(cat "$dir/Заказ 1.txt")$(cat "$dir/Заказ 2.txt")" = linuxlinux ] || fail 'Cannot read the Linux attachments'
-kit --help >/dev/null 2>&1 || fail 'WSL interop could not run the private kit.exe from the agent'
+kit --help </dev/null >/dev/null 2>&1 || fail 'WSL interop could not run the private kit.exe from the agent'
 n=0
 while IFS= read -r line; do
     n=$((n + 1))
@@ -158,7 +158,7 @@ ln -s "$dir/claude" "$link"
 const INTEROP: &str = r#"
 kit=$(wslpath -a -u "$3")
 [ -x "$kit" ] && [ -x "$kit.exe" ] || { echo 'The private kit and kit.exe must be executable on DrvFS' >&2; exit 1; }
-"$kit" --help >/dev/null || { echo 'WSL interop disabled or unavailable. Alpine could not execute the private Windows kit.exe.' >&2; exit 1; }
+"$kit" --help </dev/null >/dev/null || { echo 'WSL interop disabled or unavailable. Alpine could not execute the private Windows kit.exe.' >&2; exit 1; }
 "#;
 
 const REMOVE: &str = r#"

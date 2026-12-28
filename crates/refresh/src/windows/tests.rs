@@ -393,6 +393,11 @@ fn the_linux_connector_checks_the_installed_command_in_a_unicode_home() -> anyho
             .env("WSLENV", "")
             .env("WSL_UTF8", "1");
         check_environment(&mut cmd, &home)?;
+        for key in ["SystemDrive", "ComSpec", "PATHEXT"] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
         Ok(cmd)
     };
 
@@ -418,15 +423,22 @@ fn the_linux_connector_checks_the_installed_command_in_a_unicode_home() -> anyho
         // Never consult a real Windows profile, even if interop drops
         // a variable. Probe the returned path before invoking the connector.
         let guard = r#"
-[ "$WSL_DISTRO_NAME" = "$1" ] && [ -f /etc/alpine-release ] || exit 1
+[ "$WSL_DISTRO_NAME" = "$1" ] && [ -f /etc/alpine-release ] || { echo 'Wrong WSL guest' >&2; exit 1; }
+echo 'Entered the disposable Linux guest' >&2
+cd "$(wslpath -a -u "$2")" || { echo 'Cannot enter the disposable Windows directory' >&2; exit 1; }
 export USERPROFILE="$2" TEMP="$2" TMP="$2" APPDATA="$2\Roaming" LOCALAPPDATA="$2\Local"
 export HC_SESSION="test-$1" HERDR_NATIVE_DEFER_PROBES=1
 export WSLENV=USERPROFILE/w:TEMP/w:TMP/w:APPDATA/w:LOCALAPPDATA/w:HC_SESSION/w:HERDR_NATIVE_DEFER_PROBES/w
 PATH=/usr/bin:/bin
 export PATH
 ps=$(wslpath -a -u 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe')
-actual=$("$ps" -NoProfile -NonInteractive -Command '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::Write($env:USERPROFILE)')
+[ -x "$ps" ] || { echo 'PowerShell unavailable on the Windows drive' >&2; exit 1; }
+actual=$("$ps" -NoProfile -NonInteractive -Command '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::Write($env:USERPROFILE)' </dev/null) || {
+    echo "PowerShell interop failed with status $?" >&2
+    exit 1
+}
 [ "$actual" = "$USERPROFILE" ] || { echo 'Missing isolated Windows profile' >&2; exit 1; }
+echo 'Confirmed the isolated Windows profile' >&2
 "#;
         let script = include_str!("../../../../scripts/connect-native-wsl");
         let sent = guest.stdin.take().unwrap().write_all(
@@ -444,7 +456,8 @@ actual=$("$ps" -NoProfile -NonInteractive -Command '[Console]::OutputEncoding = 
         if selected == name {
             ensure!(
                 reply.status.success() && text.contains(&format!("WSL ({name})")),
-                "Windows launcher was not found from Linux: {text}"
+                "Windows launcher was not found from Linux ({}): {text}",
+                reply.status
             );
         } else {
             ensure!(
@@ -452,7 +465,8 @@ actual=$("$ps" -NoProfile -NonInteractive -Command '[Console]::OutputEncoding = 
                     && text.contains(selected)
                     && text.contains(&name)
                     && text.contains("herdr-native.ps1 wsl"),
-                "The mismatched distribution must explain the Windows choice: {text}"
+                "The mismatched distribution must explain the Windows choice ({}): {text}",
+                reply.status
             );
         }
         Ok(())

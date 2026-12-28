@@ -172,6 +172,7 @@ mod tests {
             "powershell.exe",
             r#"
 [ "$1" = -NoProfile ] && [ "$2" = -NonInteractive ] || exit 1
+if IFS= read -r line; then echo 'PowerShell consumed script input' >&2; exit 1; fi
 case "$3" in
   -Command) printf '%s' 'C:\Users\Чай с мятой' ;;
   -File)
@@ -208,6 +209,12 @@ printf '%s' "$HOME/Чай с мятой/.local/bin/herdr-native.ps1"
         let ready = command.output()?;
         assert!(ready.status.success(), "{ready:?}");
         assert_eq!(ready.stdout, b"Shop Linux");
+        // Interop can drain the script pipe even for -NonInteractive.
+        // Leave the next line available to the invoking shell.
+        let input = fs::File::open(root.join("wslpath"))?;
+        let guarded = command.stdin(input).output()?;
+        assert!(guarded.status.success(), "{guarded:?}");
+        assert_eq!(guarded.stdout, b"Shop Linux");
         Ok(())
     }
 }
