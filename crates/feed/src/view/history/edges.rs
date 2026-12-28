@@ -53,9 +53,9 @@ impl Feed {
         if !self.may_fill_on_open() || bounds.width <= px(0.) || bounds.height <= px(0.) {
             return None;
         }
-        if let Some(read) = &self.history.pending {
-            return matches!(read.cursor, Cursor::Before(_))
-                .then_some(FillingFor::History(read.ticket));
+        if let Some(pending) = &self.history.pending {
+            return matches!(pending.read.cursor, Cursor::Before(_))
+                .then_some(FillingFor::History(pending.read.ticket));
         }
         if !can_read {
             return None;
@@ -91,7 +91,7 @@ impl Feed {
         self.history
             .pending
             .as_ref()
-            .map(|read| FillingFor::History(read.ticket))
+            .map(|pending| FillingFor::History(pending.read.ticket))
     }
 
     pub(in crate::view) fn measured(&mut self, had_button: bool, cx: &mut Context<Self>) {
@@ -188,11 +188,7 @@ impl Feed {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let retry = self.history.retry.is_some();
-        let cursor = self
-            .history
-            .retry
-            .as_ref()
-            .or_else(|| self.history.pending.as_ref().map(|r| &r.cursor));
+        let cursor = self.history.cursor();
         if !self.asked && cursor.is_none() {
             return None;
         }

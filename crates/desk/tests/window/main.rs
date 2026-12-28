@@ -226,6 +226,7 @@ impl Scene {
                             | Request::SuggestTitle { .. }
                             | Request::Secret { .. }
                             | Request::Remember { .. }
+                            | Request::History { .. }
                             | Request::Reopen { .. }
                             | Request::Project { .. }
                             | Request::Recover { .. }

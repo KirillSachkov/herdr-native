@@ -80,6 +80,23 @@ fn the_preview_and_the_name_need_two_separate_confirmations(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_missing_rename_request_does_not_report_a_concurrent_title_change(cx: &mut TestAppContext) {
+    let mut scene = preview(cx);
+    let (ticket, _) = start(&mut scene);
+    answer(&mut scene, ticket);
+    scene.press("title-accept");
+    scene.hear(vec![Word::News(News::Reply {
+        to: scene.last.get(),
+        error: Some(Refusal::NotReceived),
+    })]);
+    assert!(scene.sees("rename") && scene.sees("notice: Couldn't rename it"));
+    assert_eq!(
+        scene.model(|m| m.notice().unwrap().body.clone()),
+        "The engine did not receive the request. You can try again."
+    );
+}
+
+#[gpui::test]
 fn the_review_only_sends_the_edited_subject_and_never_takes_over_manual_typing(
     cx: &mut TestAppContext,
 ) {

@@ -178,25 +178,33 @@ pub struct Open {
     pub feed: Entity<Feed>,
     /// An unfinished form is as short-lived as its watch. Never persist it
     /// or restore its choices into an ask that only shares its ID.
-    form: std::cell::Cell<Option<crate::walk::Walk>>,
+    form: crate::walk::Form,
+    /// One more slot for a child asking on this page. Its own watch has
+    /// a separate form, even when both cards show the same question.
+    child_form: crate::walk::Form,
     _hears: Subscription,
 }
 
 impl Open {
     fn set_head(&mut self, head: Head) {
-        if self
-            .form
-            .get_mut()
-            .as_ref()
-            .is_some_and(|w| !head.asks.contains(&w.ask))
-        {
-            self.form.set(None);
-        }
+        self.form.retain(|_, _, ask| head.asks.contains(ask));
         self.head = head;
     }
 
-    pub(crate) fn take_form(&self) -> Option<crate::walk::Walk> {
-        self.form.take()
+    fn check_forms(&mut self, desk: &Desk) {
+        self.form
+            .retain(|chat, turn, _| desk.row(chat).is_some_and(|row| row.turn == turn));
+        self.child_form.retain(|chat, turn, ask| {
+            desk.row(chat).is_some_and(|row| {
+                row.parent.as_ref() == Some(&self.chat)
+                    && row.turn == turn
+                    && row.child_asks.contains(ask)
+            })
+        });
+    }
+
+    pub(crate) fn form(&self, child: bool) -> &crate::walk::Form {
+        if child { &self.child_form } else { &self.form }
     }
 }
 
@@ -361,7 +369,7 @@ enum Asked {
     QueueIntent,
     Goal(String),
     /// Retrying this text would perform a local action. Never prefix a newer draft with it.
-    Command(String, String),
+    Command(String, Option<String>),
     /// The words are in the field again, and the comments that went with them wait.
     Rewrite(String, Edit),
     /// The person is where they were before.
@@ -374,9 +382,11 @@ enum Asked {
     Unqueue(String, Box<talk::wire::NextAgent>, Draft),
     /// The words of an answer are there again.
     Answer {
+        /// A child's question can be answered on its parent's page.
+        owner: String,
         chat: String,
-        ask: String,
-        draft: Draft,
+        ask: std::rc::Rc<talk::Ask>,
+        draft: Option<Box<crate::composer::parked::Parked>>,
         files: bool,
     },
 }
@@ -803,9 +813,20 @@ impl Model {
                 gone.retain(|chat| !snapshot::is_view(chat));
                 if !gone.is_empty() {
                     self.positions.remove(&gone);
-                    self.asked.retain(
-                        |_, a| !matches!(a,Asked::Close{row,..} if gone.contains(&row.chat)),
-                    );
+                    self.asked.retain(|_, a| match a {
+                        Asked::Close { row, .. } => !gone.contains(&row.chat),
+                        // Keep the receipt and its notes, but never restore
+                        // text into a new conversation that reuses the ID.
+                        Asked::Command(chat, text) if gone.contains(chat) => {
+                            *text = None;
+                            true
+                        }
+                        Asked::Answer { chat, draft, .. } if gone.contains(chat) => {
+                            *draft = None;
+                            true
+                        }
+                        _ => true,
+                    });
                 }
                 if self.terminal {
                     // Only a transition between two confirmed states can make
@@ -838,6 +859,9 @@ impl Model {
                 self.recover_missing(&mut rows, &gone);
                 self.rewind_rows(&rows, &gone, cx);
                 self.desk.rows_came(rows, &gone);
+                for open in &mut self.open {
+                    open.check_forms(&self.desk);
+                }
                 if self.file.is_some() && self.saves.is_none() && self.desk.selection_changed() {
                     self.save(cx);
                 }
@@ -1075,10 +1099,10 @@ impl Model {
                             if error == Refusal::Unconfirmed {
                                 return self.say(tr::ACTION_NOT_CONFIRMED.get().into(), cx);
                             }
-                            let hint = if error == Refusal::Restarting {
-                                tr::CHECK_THREADS_BEFORE_RETRY
-                            } else {
-                                tr::TITLE_CHANGED
+                            let hint = match error {
+                                Refusal::Restarting => tr::CHECK_THREADS_BEFORE_RETRY,
+                                Refusal::NotReceived => tr::REQUEST_NOT_RECEIVED,
+                                _ => tr::TITLE_CHANGED,
                             };
                             self.warn(tr::COULDNT_RENAME_IT.get(), hint.get().into(), cx);
                         }
@@ -1335,12 +1359,43 @@ impl Model {
         }
         let restore = match asked {
             Some(Asked::Rewrite(chat, edit)) => return self.restore_edit(chat, edit, cx),
-            Some(Asked::Answer { chat, draft, .. }) => (Some(chat), draft),
-            Some(Asked::Command(chat, text)) => {
-                if self.field_request != Some(to)
-                    || self.desk.page.chat() != Some(&chat)
-                    || self.edit().is_some()
-                    || !self.desk.draft().text.is_empty()
+            Some(Asked::Answer {
+                chat,
+                ask,
+                draft: Some(saved),
+                ..
+            }) => {
+                let replaced = self
+                    .open
+                    .iter()
+                    .any(|o| o.chat == chat && !o.head.asks.is_empty() && !o.form.current(&ask));
+                let revised = matches!(ask.what, AskWhat::Questions { .. })
+                    && self
+                        .desk
+                        .kept
+                        .drafts
+                        .iter()
+                        .any(|(id, d)| id == &chat && !d.is_empty());
+                if replaced || revised {
+                    // Queue behind any draft that was explicitly set aside.
+                    self.desk.kept.parked.push(*saved);
+                    self.save(cx);
+                    self.say(tr::ANSWER_SAVED_APART.get().into(), cx);
+                    return;
+                }
+                (Some(chat), saved.draft)
+            }
+            Some(Asked::Command(chat, Some(text))) => {
+                // The visible field changes on navigation. Check the original
+                // chat before putting an executable command in its draft.
+                if self.desk.row(&chat).is_none()
+                    || self.edits.contains_key(&chat)
+                    || self
+                        .desk
+                        .kept
+                        .drafts
+                        .iter()
+                        .any(|(id, d)| id == &chat && !d.text.is_empty())
                 {
                     return;
                 }
@@ -1447,7 +1502,19 @@ impl Model {
         if self.desk.page.chat() == Some(&chat) {
             self.field_request = Some(id);
         }
-        self.asked.insert(id, Asked::Command(chat, text));
+        self.asked.insert(id, Asked::Command(chat, Some(text)));
+    }
+
+    /// Once the field has been used again, even sending or erasing the
+    /// newer words must not make it a destination for an older command.
+    pub(crate) fn supersede_command(&mut self) {
+        if let Some(Asked::Command(chat, text)) =
+            self.field_request.and_then(|id| self.asked.get_mut(&id))
+            && self.desk.page.chat() == Some(chat)
+        {
+            *text = None;
+            self.field_request = None;
+        }
     }
 
     /// Says this instead of a message of the conversation on the screen. `said`:
@@ -1561,6 +1628,7 @@ impl Model {
             head,
             feed,
             form: Default::default(),
+            child_form: Default::default(),
             _hears: hears,
         };
         // No matching view, or a different window of history.
@@ -2123,16 +2191,15 @@ impl Model {
         self.open.iter().find(|o| o.chat == row.chat)
     }
 
-    pub(crate) fn keep_form(&self, walk: crate::walk::Walk) {
-        if (walk.at > 0 || !walk.ticked.is_empty() || walk.files.is_some())
-            && let Some(open) = self.open.iter().find(|o| o.chat == walk.chat)
-            && open.head.asks.contains(&walk.ask)
-            && self
-                .desk
-                .row(&walk.chat)
-                .is_some_and(|row| row.turn == walk.turn)
+    pub(crate) fn keep_form(&self, parent: Option<&str>, walk: crate::walk::Walk) {
+        let owner = parent.unwrap_or(&walk.chat);
+        if (walk.at > 0
+            || !walk.ticked.is_empty()
+            || walk.files.is_some()
+            || self.answering(&walk.chat, &walk.ask.id))
+            && let Some(open) = self.open.iter().find(|o| o.chat == owner)
         {
-            open.form.set(Some(walk));
+            open.form(parent.is_some()).leave(walk);
         }
     }
 
@@ -2320,6 +2387,7 @@ impl Model {
     }
 
     pub(crate) fn begin_action(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.supersede_command();
         self.field_request = None;
         self.field_action = self.field_action.wrapping_add(1);
         if self.field_issue.take().is_some() {
@@ -2336,6 +2404,13 @@ impl Model {
 
     fn turned(&mut self, cx: &mut Context<Self>) {
         self.new_target(cx);
+        // A pending command may still report its refusal after the user
+        // comes back. Never associate it with the field on another page.
+        if let Some(here) = self.desk.page.chat() {
+            self.field_request = self.asked.iter().rev().find_map(|(&to, request)| {
+                matches!(request, Asked::Command(chat, Some(_)) if chat == here).then_some(to)
+            });
+        }
         self.waiting_handoff = None;
         self.announce_page();
         self.branches(false, cx);
@@ -2418,7 +2493,7 @@ impl Model {
                 | Asked::Command(chat, ..)
                 | Asked::Rewrite(chat, ..)
                 | Asked::Unqueue(chat, ..)
-                | Asked::Answer { chat, .. } => chat == id,
+                | Asked::Answer { owner: chat, .. } => chat == id,
                 _ => false,
             })
     }
@@ -2604,7 +2679,7 @@ impl Model {
                     sent = Some(id);
                     let pending =
                         if compacts(&draft.text) && draft.files.is_empty() && notes.is_empty() {
-                            Asked::Command(chat, draft.text)
+                            Asked::Command(chat, Some(draft.text))
                         } else {
                             self.windows.pending(id, &chat, &draft, &self.desk);
                             Asked::Send {
@@ -2653,7 +2728,7 @@ impl Model {
     pub(crate) fn answering(&self, chat: &str, ask: &str) -> bool {
         self.asked.values().any(|request| {
             matches!(request,
-                Asked::Answer { chat: who, ask: which, .. } if who == chat && which == ask
+                Asked::Answer { chat: who, ask: which, .. } if who == chat && which.id == ask
             )
         })
     }
@@ -2668,7 +2743,6 @@ impl Model {
         cx: &mut Context<Self>,
     ) {
         let chat = walk.chat.clone();
-        let ask = walk.ask.id.clone();
         let request = if let Some(files) = &walk.files {
             let Answer::Chosen(answers) = answer else {
                 return;
@@ -2680,7 +2754,7 @@ impl Model {
         } else {
             Request::Answer {
                 chat: chat.clone(),
-                ask: ask.clone(),
+                ask: walk.ask.id.clone(),
                 answer,
             }
         };
@@ -2690,9 +2764,10 @@ impl Model {
         self.asked.insert(
             id,
             Asked::Answer {
+                owner: self.desk.page.chat().unwrap_or(&chat).to_owned(),
                 chat,
-                ask,
-                draft,
+                ask: walk.ask.clone(),
+                draft: self.answer_draft(draft),
                 files: walk.files.is_some(),
             },
         );

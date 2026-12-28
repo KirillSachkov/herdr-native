@@ -25,7 +25,7 @@ pub fn draw(
     let ask = composer.ask(cx)?.clone();
     let model = composer.model.read(cx);
     let open = model.here()?;
-    let child = composer.child.as_ref().and_then(|id| model.desk.row(id));
+    let child = composer.child().and_then(|id| model.desk.row(id));
     let folder = child
         .or_else(|| model.desk.open())
         .map(|r| r.folder.clone())

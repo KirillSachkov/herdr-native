@@ -34,7 +34,7 @@ Work on 1–4 can overlap. Use the same engine and page contracts in 5. Measure 
 
 ### Recovering a send in Kit 0.24.1
 
-The [0.24.1 change](https://github.com/KirillSachkov/herdr-kit/compare/c8e3ab5...eb47756) belongs to the existing tickets. The original issue bodies still describe the acceptance criteria. These cases exercise them.
+The [0.24.1 change](https://github.com/KirillSachkov/herdr-kit/compare/c8e3ab5...eb47756) belongs to the existing tickets. The [0.24.2 release](https://github.com/KirillSachkov/herdr-kit/tree/70b9f80829a1e4df90459c6350ef1f1a2c809cf7) carries these same fixes. Its engine, mod, companion and tests are identical. These cases exercise the original acceptance criteria.
 
 | Ticket | What to reproduce | Pass condition |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ The [0.24.1 change](https://github.com/KirillSachkov/herdr-kit/compare/c8e3ab5..
 | [#2](#window) | Switch pages while opening or paging, lose a read, remove a row during an update and draw a broken visual | Keep the anchor and draft, offer a retry and discard late data after a newer jump. Show the source when a visual cannot be drawn. Other blocks and commands remain usable |
 | [#7](#conversations) | Edit the queue from another window. Leave a page after a command or the last answer of a multi-part question. Return after refusal | A cancelled entry stays out. The original page recovers words and files. Earlier choices and ticks survive on the same question. A replacement question inherits no answers. Never merge a command into later typing |
 
-[Desktop receipts](architecture.md#confirming-a-desktop-action) let a window check a submission after a lost reply. The engine can say it accepted the action even if the queue has since changed. A refusal and an unknown outcome remain distinct. The person can edit the returned words and decide whether to try again.
+[Desktop receipts](architecture.md#confirming-a-desktop-action) let a window check a submission after a lost reply. The engine can say it accepted the action even if the queue has since changed. A refusal and an unknown outcome remain distinct. The person can edit the returned words and decide whether to try again. [Answers across pages](architecture.md#answers-across-pages) stay with their original form. A delayed permission response must never grant a future request that reuses the same number.
 
 ## Agents
 

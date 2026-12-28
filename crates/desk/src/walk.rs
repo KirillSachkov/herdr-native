@@ -1,6 +1,7 @@
 //! The way through what an agent asks: one question after another, then all
 //! the answers at once.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -8,6 +9,55 @@ use talk::*;
 
 /// A press so soon after a card appeared was meant for the one before.
 const GUARD: Duration = Duration::from_millis(350);
+
+/// One card per watch, with a separate slot for a child on the parent's page.
+/// A withdrawal must retire the instance even if the same question comes
+/// back before GPUI draws the next frame.
+#[derive(Default)]
+pub(crate) struct Form(RefCell<Option<Instance>>);
+
+struct Instance {
+    chat: String,
+    turn: u64,
+    ask: Rc<Ask>,
+    saved: Option<Box<Walk>>,
+}
+
+impl Form {
+    pub fn follow(&self, walk: &Walk) {
+        self.0.replace(Some(Instance {
+            chat: walk.chat.clone(),
+            turn: walk.turn,
+            ask: walk.ask.clone(),
+            saved: None,
+        }));
+    }
+
+    pub fn retain(&mut self, current: impl FnOnce(&str, u64, &Ask) -> bool) {
+        self.0
+            .get_mut()
+            .take_if(|f| !current(&f.chat, f.turn, &f.ask));
+    }
+
+    pub fn current(&self, ask: &Rc<Ask>) -> bool {
+        self.0
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| Rc::ptr_eq(&f.ask, ask))
+    }
+
+    pub fn leave(&self, walk: Walk) {
+        if let Some(f) = self.0.borrow_mut().as_mut()
+            && Rc::ptr_eq(&f.ask, &walk.ask)
+        {
+            f.saved = Some(Box::new(walk));
+        }
+    }
+
+    pub fn take(&self) -> Option<Walk> {
+        self.0.borrow_mut().as_mut()?.saved.take().map(|w| *w)
+    }
+}
 
 /// Where the person is in one [`Ask`].
 #[derive(Clone, Debug, PartialEq)]

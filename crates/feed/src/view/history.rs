@@ -37,11 +37,18 @@ pub enum FillingFor {
     Layout(gpui::Entity<gpui_base::text::TextViewState>),
 }
 
+/// One deadline for the current page. Replacing the ticket, moving the
+/// viewport or dropping its watch cancels the task along with the read.
+struct Pending {
+    read: Read,
+    _deadline: Task<()>,
+}
+
 #[derive(Default)]
 pub(super) struct History {
     /// Present only when the person is reading a distant section.
     pub live: Option<Box<Rows>>,
-    pending: Option<Read>,
+    pending: Option<Pending>,
     retry: Option<Cursor>,
     pub(super) resume: Option<ReadingMark>,
     pub news: bool,
@@ -60,6 +67,19 @@ pub struct ReadingMark {
 }
 
 impl History {
+    fn finish(&mut self, ticket: u64) -> Option<Read> {
+        self.pending
+            .take_if(|p| p.read.ticket == ticket)
+            .map(|p| p.read)
+    }
+
+    fn cursor(&self) -> Option<&Cursor> {
+        self.pending
+            .as_ref()
+            .map(|p| &p.read.cursor)
+            .or(self.retry.as_ref())
+    }
+
     pub fn cancel(&mut self) {
         self.pending = None;
         self.retry = None;
@@ -73,27 +93,13 @@ impl History {
     }
 
     pub fn stop_find(&mut self) {
-        if matches!(
-            self.pending
-                .as_ref()
-                .map(|r| &r.cursor)
-                .or(self.retry.as_ref()),
-            Some(Cursor::At(_))
-        ) {
+        if matches!(self.cursor(), Some(Cursor::At(_))) {
             self.cancel();
         }
     }
 
     pub fn stop_jump(&mut self) {
-        if self.resume.is_none()
-            && matches!(
-                self.pending
-                    .as_ref()
-                    .map(|r| &r.cursor)
-                    .or(self.retry.as_ref()),
-                Some(Cursor::Around(_))
-            )
-        {
+        if self.resume.is_none() && matches!(self.cursor(), Some(Cursor::Around(_))) {
             self.cancel();
         }
     }
@@ -108,7 +114,7 @@ impl History {
         for cursor in self
             .pending
             .iter_mut()
-            .map(|r| &mut r.cursor)
+            .map(|p| &mut p.read.cursor)
             .chain(self.retry.iter_mut())
         {
             if let Cursor::At(n) = cursor {
@@ -191,8 +197,25 @@ impl Feed {
 
     fn read_page(&mut self, cursor: Cursor, cx: &mut Context<Self>) {
         let read = request(cursor, PAGE);
+        let ticket = read.ticket;
+        let deadline = cx.spawn(async move |feed, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(10))
+                .await;
+            let _ = feed.update(cx, |feed, cx| {
+                if let Some(read) = feed.history.finish(ticket) {
+                    // Silence is not evidence that a saved anchor is gone.
+                    // Keep its exact offset until a retry or a new gesture.
+                    feed.history.retry = Some(read.cursor);
+                    cx.notify();
+                }
+            });
+        });
         self.history.retry = None;
-        self.history.pending = Some(read.clone());
+        self.history.pending = Some(Pending {
+            read: read.clone(),
+            _deadline: deadline,
+        });
         cx.emit(FeedEvent::History(read));
         cx.notify();
     }
@@ -205,15 +228,7 @@ impl Feed {
     /// An independent read may still arrive after a different jump, a
     /// cleared search, a retry, an explicit return to the end or a cut.
     pub fn history_page(&mut self, ticket: u64, page: Option<Page>, cx: &mut Context<Self>) {
-        if self
-            .history
-            .pending
-            .as_ref()
-            .is_none_or(|r| r.ticket != ticket)
-        {
-            return;
-        }
-        let Some(read) = self.history.pending.take() else {
+        let Some(read) = self.history.finish(ticket) else {
             return;
         };
         if !page.is_some_and(|page| self.accept(&read, page, cx)) {

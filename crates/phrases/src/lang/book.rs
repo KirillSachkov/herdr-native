@@ -158,6 +158,7 @@ labels! {
     ANSWER_IN_WORDS_IN_ITS_THREAD: "Answer in words in its thread", "Ответить словами в его треде";
     ANSWER_LENGTH_LIMIT: "The answer is cut off: it's longer than the model can give at once", "Ответ обрезан: он длиннее, чем модель может за один раз";
     ANSWER_WASNT_SENT: "The answer wasn't sent", "Не удалось отправить ответ";
+    ANSWER_SAVED_APART: "Your previous answer was set aside. Restore it after this question.", "Предыдущий ответ отложен. Его можно вернуть после этого вопроса.";
     ANSWER_ATTACH: "Attach to answer", "Прикрепить к ответу";
     ANSWER_REPLACE: "Replace file in answer", "Заменить файл в ответе";
     ANSWER_PATHS: "The agent receives the selected file paths with this answer.", "Вместе с этим ответом агент получит пути к выбранным файлам.";

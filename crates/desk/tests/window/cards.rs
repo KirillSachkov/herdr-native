@@ -586,6 +586,319 @@ fn the_end_stays_above_the_field_on_every_frame(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_childs_refused_last_answer_survives_leaving_the_parent(cx: &mut TestAppContext) {
+    let mut form = question("q", &["first", "last"]);
+    let AskWhat::Questions { questions } = &mut form.what else {
+        unreachable!()
+    };
+    questions[1].many = true;
+    let mut scene = Scene::with(cx, Head::default());
+    scene.write("parent draft");
+    let child = Row {
+        parent: Some("a".into()),
+        child_asks: vec![form],
+        ..row("b", 2, Status::Blocked)
+    };
+    scene.rows(vec![child], &[]);
+    scene.frame(220);
+    assert!(scene.sees("asks: first"));
+    look_at_the_card();
+    scene.press("option-0");
+    scene.frame(220);
+    assert!(scene.sees("asks: last"));
+    look_at_the_card();
+    scene.press("option-1");
+    scene.press("next");
+    let to = scene.last.get();
+    let expected = Answer::Chosen(BTreeMap::from([
+        ("first".into(), vec!["red".into()]),
+        ("last".into(), vec!["blue".into()]),
+    ]));
+    assert_eq!(scene.answers(), std::slice::from_ref(&expected));
+    scene.go(Page::New);
+    scene.write("another draft");
+    scene.hear(vec![Word::News(News::Reply {
+        to,
+        error: Some(Refusal::NotReceived),
+    })]);
+    assert_eq!(scene.field(), "another draft");
+    scene.go(Page::Chat("a".into()));
+    assert_eq!(scene.field(), "parent draft");
+    scene.frame(220);
+    assert!(scene.sees("asks: last"));
+    scene.press("next");
+    assert!(scene.answers().is_empty());
+    look_at_the_card();
+    scene.press("next");
+    assert_eq!(scene.answers(), [expected]);
+    assert_eq!(scene.field(), "parent draft");
+}
+
+#[gpui::test]
+fn withdrawing_a_child_form_clears_its_progress_before_the_same_id_returns(
+    cx: &mut TestAppContext,
+) {
+    let child = Row {
+        parent: Some("a".into()),
+        child_asks: vec![question("q", &["first", "last"])],
+        ..row("b", 2, Status::Blocked)
+    };
+    let update = |row| {
+        Word::News(News::Rows {
+            revision: [0; 2],
+            rows: vec![row],
+            gone: vec![],
+        })
+    };
+    for (case, away) in [
+        ("withdrawn", true),
+        ("turn", true),
+        ("owner", true),
+        ("changed", true),
+        ("withdrawn", false),
+    ] {
+        let mut scene = Scene::with(cx, Head::default());
+        scene.rows(vec![child.clone()], &[]);
+        scene.frame(220);
+        look_at_the_card();
+        scene.press("option-0");
+        scene.frame(220);
+        assert!(scene.sees("asks: last"));
+        look_at_the_card();
+        scene.press("option-1");
+        let to = scene.last.get();
+        assert_eq!(scene.answers().len(), 1);
+        if away {
+            scene.go(Page::New);
+            scene.write("another draft");
+        }
+        let mut replaced = child.clone();
+        match case {
+            "turn" => replaced.turn += 1,
+            "owner" => replaced.parent = Some("c".into()),
+            "changed" => replaced.child_asks = vec![question("q", &["changed", "last"])],
+            _ => replaced.child_asks.clear(),
+        }
+        // A withdrawal and a new question can arrive in one draw.
+        scene.hear(vec![
+            update(replaced),
+            update(child.clone()),
+            Word::News(News::Reply {
+                to,
+                error: Some(Refusal::NotWaiting),
+            }),
+        ]);
+        if away {
+            assert_eq!(scene.field(), "another draft");
+            scene.go(Page::Chat("a".into()));
+        }
+        scene.frame(220);
+        assert!(scene.sees("asks: first"), "{case} away={away}");
+        assert!(scene.answers().is_empty());
+    }
+}
+
+#[gpui::test]
+fn a_child_card_and_the_childs_own_page_keep_separate_answers(cx: &mut TestAppContext) {
+    let form = question("q", &["first", "last"]);
+    let mut scene = Scene::with(cx, Head::default());
+    scene.write("parent draft");
+    scene.rows(
+        vec![Row {
+            parent: Some("a".into()),
+            child_asks: vec![form.clone()],
+            ..row("b", 2, Status::Blocked)
+        }],
+        &[],
+    );
+    scene.frame(220);
+    look_at_the_card();
+    scene.press("option-0");
+    assert!(scene.sees("asks: last"));
+    scene.frame(220);
+    scene.press("child-words");
+    scene.tell("b", blocked(vec![form]));
+    assert!(scene.sees("asks: first"));
+    assert_eq!(scene.field(), "");
+    scene.frame(220);
+    scene.write("in b");
+    scene.press("send");
+    assert!(scene.sees("asks: last"));
+    scene.write("child draft");
+    scene.go(Page::Chat("a".into()));
+    assert!(scene.sees("asks: last"));
+    assert_eq!(scene.field(), "parent draft");
+    scene.frame(220);
+    look_at_the_card();
+    scene.press("option-1");
+    let expected = Answer::Chosen(BTreeMap::from([
+        ("first".into(), vec!["red".into()]),
+        ("last".into(), vec!["blue".into()]),
+    ]));
+    assert!(scene.asked().iter().any(|r| matches!(r, Request::Answer {
+        chat, ask, answer
+    } if chat == "b" && ask == "q" && answer == &expected)));
+    no(&mut scene, Refusal::NotReceived);
+    scene.go(Page::Chat("b".into()));
+    assert_eq!(scene.field(), "child draft");
+    scene.keys("enter");
+    assert_eq!(
+        scene.answers(),
+        [Answer::Chosen(BTreeMap::from([
+            ("first".into(), vec!["in b".into()]),
+            ("last".into(), vec!["child draft".into()]),
+        ]))]
+    );
+}
+
+#[gpui::test]
+fn a_late_refusal_never_fills_a_replacement_question_or_overwrites_a_saved_draft(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::with(cx, Head::default());
+    scene.write("kept");
+    scene.press("attach");
+    scene
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec!["/w/shop/cart.rs".into()]));
+    scene.cx.run_until_parked();
+    scene.press("park-draft");
+    update(&mut scene, blocked(vec![question("q", &["first", "last"])]));
+    scene.keys("cmd-l");
+    scene.write("first answer");
+    scene.keys("enter");
+    scene.write("old answer");
+    scene.keys("enter");
+    let to = scene.last.get();
+    assert_eq!(scene.answers().len(), 1);
+    scene.go(Page::New);
+    update(&mut scene, blocked(vec![question("q", &["other"])]));
+    scene.go(Page::Chat("a".into()));
+    assert!(scene.sees("asks: other"));
+    scene.write("fresh answer");
+    scene.hear(vec![Word::News(News::Reply {
+        to,
+        error: Some(Refusal::NotWaiting),
+    })]);
+    assert_eq!(scene.field(), "fresh answer");
+    assert!(scene.model(|m| m.notice().is_some_and(|n| n.body.contains("set aside"))));
+    assert!(!scene.asked().iter().any(|r| matches!(
+        r,
+        Request::Answer { .. } | Request::AnswerFiles { .. } | Request::Send { .. }
+    )));
+    scene.keys("enter");
+    assert_eq!(
+        scene.answers(),
+        [Answer::Chosen(BTreeMap::from([(
+            "other".into(),
+            vec!["fresh answer".into()]
+        ),]))]
+    );
+    update(&mut scene, Head::default());
+    scene.frame(220);
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "kept");
+    assert!(scene.sees("file: cart.rs"));
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "old answer");
+    assert!(!scene.sees("file: cart.rs"));
+    assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
+fn returning_to_the_same_question_restores_only_an_unoccupied_field(cx: &mut TestAppContext) {
+    for revised in [false, true] {
+        let mut scene = Scene::with(cx, blocked(vec![question("q", &["first", "last"])]));
+        scene.write("earlier");
+        scene.keys("enter");
+        scene.write("original");
+        scene.keys("enter");
+        let to = scene.last.get();
+        assert_eq!(scene.answers().len(), 1);
+        scene.go(Page::New);
+        scene.write("another draft");
+        scene.go(Page::Chat("a".into()));
+        assert!(scene.sees("asks: last"));
+        if revised {
+            scene.write("revised");
+        }
+        scene.hear(vec![Word::News(News::Reply {
+            to,
+            error: Some(Refusal::NotReceived),
+        })]);
+        let expected = if revised { "revised" } else { "original" };
+        assert_eq!(scene.field(), expected);
+        assert!(scene.answers().is_empty());
+        scene.keys("enter");
+        assert_eq!(
+            scene.answers(),
+            [Answer::Chosen(BTreeMap::from([
+                ("first".into(), vec!["earlier".into()]),
+                ("last".into(), vec![expected.into()]),
+            ]))]
+        );
+        update(&mut scene, Head::default());
+        scene.frame(220);
+        assert_eq!(scene.sees("park-draft"), revised);
+        if revised {
+            scene.press("park-draft");
+            assert_eq!(scene.field(), "original");
+        }
+        scene.go(Page::New);
+        assert_eq!(scene.field(), "another draft");
+    }
+}
+
+#[gpui::test]
+fn a_pending_child_answer_keeps_only_the_page_that_submitted_it(cx: &mut TestAppContext) {
+    let form = question("q", &["first", "last"]);
+    let mut scene = Scene::with(cx, Head::default());
+    scene.rows(
+        vec![Row {
+            parent: Some("a".into()),
+            child_asks: vec![form.clone()],
+            ..row("b", 2, Status::Blocked)
+        }],
+        &[],
+    );
+    scene.frame(220);
+    look_at_the_card();
+    scene.press("option-0");
+    scene.frame(220);
+    look_at_the_card();
+    scene.press("option-1");
+    let to = scene.last.get();
+    let submitted = scene.answers();
+    assert_eq!(submitted.len(), 1);
+    scene.go(Page::Chat("b".into()));
+    scene.tell("b", blocked(vec![form]));
+    for (n, chat) in ["c", "d", "e", "f", "g", "h", "i"].into_iter().enumerate() {
+        scene.rows(vec![row(chat, 3 + n as u64, Status::Idle)], &[]);
+        scene.go(Page::Chat(chat.into()));
+        scene.tell(chat, Head::default());
+    }
+    let dropped: Vec<_> = scene
+        .asked()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::Unwatch { chat } => Some(chat),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dropped, ["b"]);
+    scene.hear(vec![Word::News(News::Reply {
+        to,
+        error: Some(Refusal::NotReceived),
+    })]);
+    scene.go(Page::Chat("a".into()));
+    scene.frame(220);
+    assert!(scene.sees("asks: last"));
+    look_at_the_card();
+    scene.press("option-1");
+    assert_eq!(scene.answers(), submitted);
+}
+
+#[gpui::test]
 fn a_refused_last_answer_keeps_the_earlier_answers_and_ticks(cx: &mut TestAppContext) {
     let mut form = question("q", &["first", "last"]);
     let AskWhat::Questions { questions } = &mut form.what else {

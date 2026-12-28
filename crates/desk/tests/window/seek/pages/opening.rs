@@ -132,6 +132,33 @@ fn an_unavailable_prefix_reveals_the_tail_with_an_explicit_retry(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_silent_history_read_offers_a_retry_and_discards_the_late_page(cx: &mut TestAppContext) {
+    let mut s = Scene::three(cx);
+    let items = conversation();
+    start(&mut s, &items);
+    let ticket = before(&mut s, &items, TAIL);
+    s.frame(230);
+    assert!(!s.sees("last") && s.sees("message-menu-566"));
+    s.write("draft");
+    s.frame(10_000);
+    assert!(s.sees("message-menu-566") && s.sees("history-read"));
+    s.press("history-read");
+    let retry = before(&mut s, &items, TAIL);
+    assert_ne!(ticket, retry);
+    older(&mut s, &items, ticket, TAIL - 200, TAIL);
+    assert!(
+        !s.asked()
+            .iter()
+            .any(|r| matches!(r, Request::History { .. }))
+    );
+    older(&mut s, &items, retry, TAIL - 200, TAIL);
+    before(&mut s, &items, TAIL - 200);
+    assert_eq!(s.field(), "draft");
+    s.press("send");
+    assert_eq!(s.sent(), [("draft".into(), false)]);
+}
+
+#[gpui::test]
 fn a_missing_reply_cannot_hold_the_previous_chat_forever(cx: &mut TestAppContext) {
     let mut s = Scene::three(cx);
     let items = conversation();

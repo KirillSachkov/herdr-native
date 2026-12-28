@@ -75,7 +75,9 @@ pub struct Composer {
     /// The way through the ask on the screen.
     pub(crate) walk: Option<Walk>,
     pub(crate) reading_answer: Option<u64>,
-    pub(crate) child: Option<String>,
+    /// The card lives on this parent, even when the child is also open
+    /// in its own right. The target itself is always in the walk.
+    parent: Option<String>,
     pub(crate) tasks_open: bool,
     /// The list of tasks the person took away, until it changes.
     pub(crate) tasks_off: Option<(String, Vec<Task>)>,
@@ -290,7 +292,7 @@ impl Composer {
             goals: Default::default(),
             walk: None,
             reading_answer: None,
-            child: None,
+            parent: None,
             tasks_open: false,
             tasks_off: None,
             jobs_open: false,
@@ -510,7 +512,11 @@ impl Composer {
                         model.desk.kept.chips.insert(key.into(), chips);
                     }
                 }
-                let edited = model.desk.draft() != draft;
+                let previous = model.desk.draft();
+                if previous.text.is_empty() && !draft.text.is_empty() {
+                    model.supersede_command();
+                }
+                let edited = previous != draft;
                 if edited {
                     model.desk.keep_draft(draft);
                     model.start_ahead(cx);
@@ -526,32 +532,34 @@ impl Composer {
     /// Follows what is asked: another ask begins from its first question.
     fn look(&mut self, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
-        let child = model.desk.page.chat().and_then(|chat| {
+        let open = model.here();
+        let child = open.and_then(|open| {
             model
                 .desk
                 .rows()
                 .iter()
-                .filter(|r| r.parent.as_deref() == Some(chat) && !r.child_asks.is_empty())
+                .filter(|r| r.parent.as_ref() == Some(&open.chat) && !r.child_asks.is_empty())
                 .min_by_key(|r| r.opened)
         });
-        let target = child.map(|r| r.chat.clone());
+        let parent = child.and_then(|r| r.parent.as_deref());
         let asks = match child {
             Some(row) => Some(&row.child_asks),
-            None => model.here().map(|o| &o.head.asks),
+            None => open.map(|o| &o.head.asks),
         };
-        let chat = target.as_deref().or_else(|| model.desk.page.chat());
+        let chat = child
+            .map(|r| r.chat.as_str())
+            .or_else(|| model.desk.page.chat());
         let turn = chat
             .and_then(|id| model.desk.row(id))
             .map_or(0, |row| row.turn);
-        let previous = model
-            .here()
-            .filter(|_| target.is_none())
-            .and_then(|o| o.take_form());
+        let form = open.map(|o| o.form(child.is_some()));
+        let previous = form.and_then(|f| f.take());
         let current = self
             .walk
             .as_ref()
-            .filter(|w| Some(w.chat.as_str()) == chat)
-            .or(previous.as_ref());
+            .filter(|w| form.is_some_and(|f| f.current(&w.ask)))
+            .or(previous.as_ref())
+            .filter(|w| Some(w.chat.as_str()) == chat);
         let on_screen = |a: &&Ask| current.is_some_and(|w| w.turn == turn && *a == w.ask.as_ref());
         // The one on the screen stays, whoever asks next; the agent itself
         // comes before those that work for it.
@@ -571,7 +579,8 @@ impl Composer {
         };
         let same = match (ask, &self.walk) {
             (Some(ask), Some(walk)) => {
-                Some(walk.chat.as_str()) == chat
+                form.is_some_and(|f| f.current(&walk.ask))
+                    && Some(walk.chat.as_str()) == chat
                     && walk.turn == turn
                     && ask == walk.ask.as_ref()
                     && current_files(walk)
@@ -579,9 +588,9 @@ impl Composer {
             (None, None) => true,
             _ => false,
         };
-        if !same || self.child != target {
-            if let Some(old) = self.walk.take().filter(|_| self.child.is_none()) {
-                model.keep_form(old);
+        if !same {
+            if let Some(old) = self.walk.take() {
+                model.keep_form(self.parent.as_deref(), old);
             }
             self.walk = ask.zip(chat).map(|(ask, chat)| {
                 let now = Instant::now();
@@ -597,18 +606,29 @@ impl Composer {
                     _ => Walk::new(chat, ask, turn, now),
                 }
             });
-            self.child = target;
+            self.parent = parent.map(str::to_owned);
+            if let Some((form, walk)) = form.zip(self.walk.as_ref()) {
+                form.follow(walk);
+            }
         }
         cx.notify();
+    }
+
+    pub(crate) fn child(&self) -> Option<&str> {
+        self.parent.as_ref()?;
+        Some(&self.walk.as_ref()?.chat)
     }
 
     pub(crate) fn ask<'a>(&self, cx: &'a gpui::App) -> Option<&'a Ask> {
         let walk = self.walk.as_ref()?;
         let model = self.model.read(cx);
-        let asks = match &self.child {
-            Some(chat) => {
-                let row = model.desk.row(chat)?;
-                if row.parent.as_deref() != Some(model.desk.page.chat()?) || walk.chat != *chat {
+        if !model.here()?.form(self.parent.is_some()).current(&walk.ask) {
+            return None;
+        }
+        let asks = match &self.parent {
+            Some(parent) => {
+                let row = model.desk.row(&walk.chat)?;
+                if row.parent.as_ref() != Some(parent) || model.desk.page.chat()? != parent {
                     return None;
                 }
                 &row.child_asks
@@ -713,7 +733,7 @@ impl Composer {
         }
         let draft = self.draft(cx);
         // Words with files are a message, not an answer.
-        let asks = self.child.is_none()
+        let asks = self.parent.is_none()
             && self.walk.is_some()
             && draft.files.is_empty()
             && self.model.read(cx).desk.next_agent().is_none();
@@ -1738,7 +1758,7 @@ impl Composer {
     pub fn placeholder(&self, cx: &gpui::App) -> &'static str {
         match self
             .ask(cx)
-            .filter(|_| self.child.is_none())
+            .filter(|_| self.parent.is_none())
             .map(|a| &a.what)
         {
             Some(AskWhat::Questions { .. }) => tr::OR_WRITE_YOUR_OWN_ANSWER.get(),

@@ -161,7 +161,7 @@ impl Composer {
 
     pub(crate) fn answer_step(&self, cx: &App) -> Option<Step> {
         let m = self.model.read(cx);
-        if self.child.is_some()
+        if self.parent.is_some()
             || m.edit().is_some()
             || m.desk.next_agent().is_some()
             || m.remote_machine().is_some()

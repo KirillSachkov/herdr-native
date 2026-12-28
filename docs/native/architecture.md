@@ -119,7 +119,7 @@ The first watch brings at most 200 items. Keys or scrolling close to an edge req
 
 A head advertising `paged` supports independent history reads. The reader can start at the beginning, on either side of an item, around a message ID or at a search position. Positions are hints for ID lookups and a timestamp distinguishes reused IDs. A history packet names its request. Leaving the thread, choosing a different result, cutting the conversation or going back to the end retires it. Older engines can still receive a numeric request for previous items.
 
-The current page and a distant section can coexist. Only the live section receives updates. Scrolling down joins the two when their boundary meets, comparing overlapping item identities and keeping live text. A rejected page leaves a retry control on its side of the list. An unseen reply gives the return action its label. An upward gesture pauses following. Downward travel to within four pixels of the live end restores it.
+The current page and a distant section can coexist. Only the live section receives updates. Scrolling down joins the two when their boundary meets, comparing overlapping item identities and keeping live text. A rejected page leaves a retry control on its side of the list. Ten seconds without the page offers the same retry, even when the engine acknowledged the request. Retrying creates a new ticket. Choosing a different jump or returning to live messages retires the previous wait and its timer. An unseen reply gives the return action its label. An upward gesture pauses following. Downward travel to within four pixels of the live end restores it.
 
 The engine asks for a soft limit of up to 8,192 file descriptors and preserves any higher limit. One connection uses a single shared descriptor. At most half the limit and at most 96 slots go to clients, including connections waiting in the inbox and writers finishing a reply. A caller has five seconds to give the first complete request. The listener pauses on resource errors. The window retries after 300 ms, doubling up to 10 seconds until it hears from the engine.
 
@@ -325,6 +325,8 @@ The gear and the app.settings binding open a centered settings overlay. The list
 The integrated window reads zoom from its own settings.json and applies it to GPUI's content scale. The platform window stays the same size. G14 in vendor/PATCHES.md converts pointer events and viewport sizes to logical pixels and text input bounds back to platform coordinates. The terminal and installed tabs use a local scale of one to avoid applying zoom twice. Cmd or Ctrl with +, – and 0 changes the scale in tenths or resets it.
 
 ## Commands in the field
+
+A command that the engine refuses belongs to the field that submitted it. Changing pages alone preserves the right to restore the command. An edit, a newer message or other text in that field takes precedence. The window never splices a command into a newer draft.
 
 The field ranks local actions and the active agent's commands together. The key includes the prefix so a Codex skill named `$compact` can coexist with `/compact`. GPUI draws the visible rows only. A change to the query, catalogue, language or available actions invalidates the ranking. An arrow selection follows its name if a later result changes the order. The editor of code comments offers only skills and file names.
 
@@ -688,6 +690,10 @@ Only the desktop registers `menu::links::Desktop`. The app looks up handlers thr
 A file on the clipboard, its path as text, and its pixels are distinct actions. The system adapters write file URLs or PNG data on macOS, URI lists or PNG on X11 and Wayland, and file drops or bitmaps on Windows. The window tests use their own GPUI clipboard and download directory. The macOS adapter test uses a named private pasteboard.
 
 Saving a copy writes a temporary file beside the requested destination and publishes the finished bytes without replacement. A second save can choose a numbered name. The notice holds the actual name returned by the filesystem.
+
+## Answers across pages
+
+Each watched page keeps separate progress for its own form and the card it displays on behalf of a child. The child's own page has an independent form. Progress belongs to one turn and one instance of the full question. Withdrawals invalidate that instance immediately, including when a replacement reuses the same ID before the next frame. An outstanding answer keeps its submitting page available even after the eighth cached page. If another question is present or the person has already changed a multi-part answer, the window sets the previous words aside with that conversation's parked drafts. The person can recover them separately after the question. A late refusal cannot prefill a replacement question.
 
 ## Answering with files
 

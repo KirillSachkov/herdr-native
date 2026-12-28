@@ -11,13 +11,31 @@ pub(crate) struct Parked {
     pub(crate) chat: String,
     folder: String,
     agent: String,
-    draft: Draft,
+    pub(crate) draft: Draft,
     chips: Vec<Chip>,
     selection: Range<usize>,
     reversed: bool,
 }
 
 impl Model {
+    /// Only free text travels with a refused answer. The choices and files
+    /// belong to the live card, and a replacement must never receive them.
+    pub(crate) fn answer_draft(&self, draft: Draft) -> Option<Box<Parked>> {
+        if draft.is_empty() {
+            return None;
+        }
+        let (chat, folder, agent) = self.recipient();
+        let end = draft.text.len();
+        Some(Box::new(Parked {
+            chat: chat.into(),
+            folder: folder.into(),
+            agent: agent.into(),
+            selection: end..end,
+            draft,
+            ..Default::default()
+        }))
+    }
+
     fn recipient(&self) -> (&str, &str, &str) {
         let desk = &self.desk;
         let agent = desk

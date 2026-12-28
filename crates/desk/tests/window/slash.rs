@@ -363,6 +363,135 @@ fn late_commands_keep_the_highlight_on_the_same_action(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_refused_command_returns_to_an_empty_field_in_its_original_chat(cx: &mut TestAppContext) {
+    let mut s = field(
+        cx,
+        "claude",
+        Head {
+            earlier: true,
+            ..Default::default()
+        },
+    );
+    attach(&mut s);
+    for cmd in ["/rename shop", "/clear", "/compact dates"] {
+        s.write(cmd);
+        s.press("send");
+        let to = s.last.get();
+        assert_eq!(s.field(), "");
+        s.go(Page::New);
+        s.write("site");
+        s.hear(vec![Word::News(News::Reply {
+            to,
+            error: Some(Refusal::NotReceived),
+        })]);
+        assert_eq!(s.field(), "site");
+        s.keys("cmd-a backspace");
+        s.go(Page::Chat("a".into()));
+        assert_eq!(s.field(), cmd);
+        assert!(s.sees("file: plan.md"));
+        s.keys("cmd-a backspace");
+    }
+}
+
+#[gpui::test]
+fn returning_before_a_refusal_keeps_the_command_separate_from_comments(cx: &mut TestAppContext) {
+    let mut s = Scene::beside(cx, Head::default());
+    s.comment("new-2", "check this");
+    s.keys("cmd-l");
+    s.write("/rename shop");
+    s.frame(220);
+    s.press("send");
+    let to = s.last.get();
+    assert!(
+        s.asked()
+            .iter()
+            .any(|r| matches!(r, Request::Rename { name, .. } if name == "shop"))
+    );
+    s.go(Page::New);
+    s.go(Page::Chat("a".into()));
+    assert_eq!(s.field(), "");
+    s.hear(vec![Word::News(News::Reply {
+        to,
+        error: Some(Refusal::NotReceived),
+    })]);
+    assert_eq!(s.field(), "/rename shop");
+    assert!(s.sees("notes-chip"));
+    assert!(s.sees("field-issue"));
+    assert!(s.sent().is_empty());
+}
+
+#[gpui::test]
+fn a_refused_command_never_enters_an_edit_or_its_underlying_draft(cx: &mut TestAppContext) {
+    let mut s = back::scene(cx);
+    s.write("/rename shop");
+    s.press("send");
+    let to = s.last.get();
+    s.rewrite("said-u2", "rewrite-u2");
+    s.go(Page::New);
+    s.hear(vec![Word::News(News::Reply {
+        to,
+        error: Some(Refusal::NotReceived),
+    })]);
+    s.go(Page::Chat("a".into()));
+    assert_eq!(s.field(), "two");
+    s.press("end-edit");
+    assert_eq!(s.field(), "");
+}
+
+#[gpui::test]
+fn a_deleted_chat_cannot_leave_its_pending_command_or_answer_to_another(cx: &mut TestAppContext) {
+    for words in ["/rename shop", "red"] {
+        let head = Head {
+            asks: vec![cards::question("q", &["Which?"])],
+            status: Status::Blocked,
+            ..Default::default()
+        };
+        let mut s = field(cx, "claude", head.clone());
+        s.write(words);
+        s.press("send");
+        let to = s.last.get();
+        assert_eq!(s.field(), "");
+        s.go(Page::New);
+        s.rows(vec![], &["a"]);
+        s.rows(vec![row("a", 5, Status::Blocked)], &[]);
+        s.go(Page::Chat("a".into()));
+        s.tell("a", head);
+        s.hear(vec![Word::News(News::Reply {
+            to,
+            error: Some(Refusal::NotReceived),
+        })]);
+        assert_eq!(s.field(), "");
+        assert!(!s.sees("park-draft") && !s.sees("field-issue"));
+    }
+}
+
+#[gpui::test]
+fn a_newer_send_keeps_the_old_command_out_even_after_leaving(cx: &mut TestAppContext) {
+    let mut s = field(cx, "claude", Head::default());
+    s.write("/rename shop");
+    s.press("send");
+    let to = s.last.get();
+    s.go(Page::New);
+    s.go(Page::Chat("a".into()));
+    s.write("A later message");
+    s.press("send");
+    assert_eq!(s.sent(), [("A later message".into(), false)]);
+    s.go(Page::New);
+    s.hear(vec![
+        Word::News(News::Reply {
+            to: s.last.get(),
+            error: None,
+        }),
+        Word::News(News::Reply {
+            to,
+            error: Some(Refusal::NotReceived),
+        }),
+    ]);
+    s.go(Page::Chat("a".into()));
+    assert_eq!(s.field(), "");
+}
+
+#[gpui::test]
 fn a_refused_action_cannot_turn_a_later_draft_into_a_command(cx: &mut TestAppContext) {
     let mut s = field(
         cx,

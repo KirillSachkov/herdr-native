@@ -147,6 +147,26 @@ fn deleting_a_chat_discards_its_saved_position(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn retrying_a_silent_read_restores_the_original_row_and_offset(cx: &mut TestAppContext) {
+    let mut s = nine(cx);
+    wheel(&mut s, 337.);
+    let at = location(&s);
+    leave(&mut s);
+    back(&mut s, watch(1000, 1100));
+    let lost = read(&mut s);
+    s.frame(11_000);
+    no_page(&mut s);
+    s.press("history-read");
+    let retry = read(&mut s);
+    assert_ne!(lost.ticket, retry.ticket);
+    assert_eq!(lost.cursor, retry.cursor);
+    s.hear(vec![none(&lost), response(&retry, 0, 100)]);
+    s.frame(100);
+    assert_eq!(location(&s), at);
+    no_page(&mut s);
+}
+
+#[gpui::test]
 fn the_next_watch_replaces_the_pending_ticket_not_the_anchor(cx: &mut TestAppContext) {
     let mut s = nine(cx);
     wheel(&mut s, 337.);

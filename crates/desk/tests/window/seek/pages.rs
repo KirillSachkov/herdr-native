@@ -156,6 +156,67 @@ fn the_latest_search_or_an_explicit_return_wins_over_delayed_pages(cx: &mut Test
 }
 
 #[gpui::test]
+fn acknowledging_home_without_a_page_leaves_retry_in_the_original_chat(cx: &mut TestAppContext) {
+    let mut s = reader(cx);
+    s.adapter(true);
+    s.keys("home");
+    let lost = read(&mut s);
+    assert_eq!(lost.cursor, Cursor::First);
+    assert_ne!(s.last.get(), 0);
+    s.hear(vec![Word::News(News::Reply {
+        to: s.last.get(),
+        error: None,
+    })]);
+    s.write("draft");
+    s.press("row-b");
+    s.tell("b", Head::default());
+    s.write("another");
+    s.frame(11_000);
+    s.hear(vec![response(&lost, 0, 100)]);
+    assert_eq!(s.field(), "another");
+    assert!(!s.sees("history-read") && !s.sees("said-i0"));
+    s.press("row-a");
+    s.frame(230);
+    assert_eq!(s.field(), "draft");
+    assert!(s.sees("said-i2198"));
+    s.spoken_click("Try again");
+    let retry = read(&mut s);
+    assert_eq!(retry.cursor, Cursor::First);
+    assert_ne!(retry.ticket, lost.ticket);
+    s.hear(vec![response(&retry, 0, 100)]);
+    assert!(s.sees("said-i0"));
+    assert_eq!(s.field(), "draft");
+}
+
+#[gpui::test]
+fn a_silent_search_page_cannot_time_out_the_next_match(cx: &mut TestAppContext) {
+    let mut s = reader(cx);
+    s.adapter(true);
+    s.seek("Delivery");
+    s.found("Delivery", &[7, 1501]);
+    let lost = read(&mut s);
+    s.frame(11_000);
+    s.control("Try again");
+    s.press("history-read");
+    let retry = read(&mut s);
+    assert_ne!(retry.ticket, lost.ticket);
+    assert_eq!(retry.cursor, lost.cursor);
+    s.frame(6_000);
+    s.press("seek-up");
+    let next = read(&mut s);
+    assert_eq!(next.cursor, Cursor::At(7));
+    s.frame(5_000);
+    s.control("Loading…");
+    s.hear(vec![response(&retry, 725, 825), response(&next, 0, 100)]);
+    s.frame(100);
+    assert_eq!(s.top().0, 7);
+    s.hear(vec![response(&lost, 725, 825)]);
+    s.frame(11_000);
+    assert_eq!(s.top().0, 7);
+    assert!(!s.sees("history-read"));
+}
+
+#[gpui::test]
 fn an_empty_or_mismatched_page_waits_for_an_explicit_retry(cx: &mut TestAppContext) {
     let mut s = reader(cx);
     s.adapter(true);
