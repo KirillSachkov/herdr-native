@@ -1,0 +1,69 @@
+# Nine tickets for Herdr Native
+
+The unit of delivery is a working user flow. [Parity](parity.md) keeps the detailed Kit cases and test names. [Features](research/features.md) records the additions from other applications. A ticket can need both implementation and verification.
+
+## Baseline
+
+28.12.2026, [Native ba0792f](https://github.com/KirillSachkov/herdr-native/commit/ba0792f06ab6d71c2cda75fbd5b9909f0f6e92e0) and [Kit 0.22.1](https://github.com/KirillSachkov/herdr-kit/tree/2979811fe7797f4e63174f184c707c1cb63850b3). The 32 commits since Kit 0.14.0 include mobile pictures and pairing, live file previews, history navigation, context and slash commands. The ledger at this baseline has 1,197 verified behaviours, 310 partially implemented or awaiting evidence and 35 without a test here. These are test cases, not a feature count.
+
+| What runs | Evidence at the baseline | What the evidence leaves open |
+| --- | --- | --- |
+| Rust engine, journal, recovery, agents and child threads | Stand-ins for all 16 profiles. Claude Code and Codex each ran live in stage 4. Queue, questions, agent changes and handoff have regression tests | Concurrent watches failed in [Linux CI](https://github.com/KirillSachkov/herdr-native/actions/runs/52229026226). A stand-in cannot prove a current provider login |
+| GPUI conversations, files, diffs, terminal, keys and optional panels | Light and dark window tests, real isolated Core shells, 762 app tests and release budgets in the [journal](plan.md#journal) | Large zoom, desktop accessibility clients, panel workflows and device-specific controls |
+| WebKit on Mac, companion and updater | Local pages, simulated camera in the companion, local upgrade and rollback | Linux and Windows pages, physical phone, signed public download and native Windows runtime |
+
+## Order
+
+| Ticket | Work | State |
+| --- | --- | --- |
+| [#1](https://github.com/KirillSachkov/herdr-native/issues/1) | [Agents, sessions and kit commands](#agents) | in-progress |
+| [#2](https://github.com/KirillSachkov/herdr-native/issues/2) | [Navigation, settings and accessibility](#window) | in-progress |
+| [#3](https://github.com/KirillSachkov/herdr-native/issues/3) | [Phone and remote projects](#remote) | in-progress |
+| [#4](https://github.com/KirillSachkov/herdr-native/issues/4) | [Files, HTML and video](#pages) | in-progress |
+| [#5](https://github.com/KirillSachkov/herdr-native/issues/5) | [Windows and WSL](#windows) | todo |
+| [#6](https://github.com/KirillSachkov/herdr-native/issues/6) | [Performance and diagnostics](#performance) | todo |
+| [#7](https://github.com/KirillSachkov/herdr-native/issues/7) | [Acting on several conversations](#conversations) | todo |
+| [#8](https://github.com/KirillSachkov/herdr-native/issues/8) | [Review and restore by turn](#review) | todo |
+| [#9](https://github.com/KirillSachkov/herdr-native/issues/9) | [Updates and the separate trial](#trial) | todo |
+
+Work on 1–4 can overlap. Use the same engine and page contracts in 5. Measure each change and complete the combined workload in 6. Kit behaviour comes first. For additions in 7–8, finish priority 2 before priority 3. Rehearse 9 on a checked revision and repeat for delivery. Keep unresolved device and publication checks visible.
+
+## Agents
+
+**1 · AG, BG, CH, EN, KI, LI, PC, SW.** The current host isolates each agent. Reconcile ownership before resuming, as in [Orca](https://github.com/stablyai/orca/blob/e7cfc802078d93036a51f4c7a35922b5e760a93f/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-restart-reconcile.ts#L1-L43). Check the shared Codex lifecycle against Kit `src/codex.rs`, including leaving one thread while another streams. Exercise credentials with stand-ins, commands with spaces, file selection, limits and failure messages. Verify two subscribers with interleaved snapshots, deltas, late replies and a restart. No action may reach the wrong session or run twice.
+
+## Window
+
+**2 · TH, SE, PR, LO, FO, MO, KE, LA, TB, TE, NO.** Apply project edits in order through stale replies and reconnects. Bound search on first open, keep every imported conversation reachable and allow the last item in a short window at high zoom. Check panel motion against Kit `chat.js`, terminal-only projects and keyboard and AccessKit actions for every setting. Click through both themes with and without the three independent tools. Confirm that focus, scroll, the active thread and its draft survive switching tabs.
+
+## Remote
+
+**3 · MB and remote projects.** Compare Kit `mobile/{computer,server,tunnel}.js` with `engine/src/phone`. Keep paired connections and older local preview, key-file and tunnel paths separate from the daily profile. Check late model catalogues, duplicate computers, slow readers, idle connections and reconnects with two clients on loopback. Route a remote command, file, search and diff by machine as well as path. Use identical paths on two test machines and disconnect during a request. No fallback to a local write. Record physical camera, installed phone and TLS checks separately.
+
+## Pages
+
+**4 · FI, CG, VI, PE-32–34, WI-15.** Keep WebKit on Mac. Feed GPUI from an isolated installed Chromium on Linux and Windows for local HTML and video. Compare Kit `src/web.rs` and `page.js`. Bound browser work and merge adjacent moves and wheel input without crossing a press or key. Verify zoom, focus, editing, controls, links and clipboard, switching to source, hiding, reloading and closing. A missing or stalled browser leaves a usable panel with retry and an external-open action. Test the document root boundary and profile cleanup.
+
+## Windows
+
+**5 · WI except WI-15.** Replace Unix assumptions in client transport, process ownership and update layout. Follow Kit `docs/windows.md`, `src/kin_windows.rs` and `src/windows.rs`. Check paths with both separators, shares, Unicode and spaces, PowerShell, WSL image transfer, installed executables, shortcuts and opening the selected file. Distinguish x64 and ARM64 compilation from a running Native build. Verify no extra console, orphaned jobs or replacement of a busy executable on update and rollback.
+
+## Performance
+
+**6 · DG and remaining PE.** Exercise 1,000 sessions, 20 projects and a 4,000-item conversation in a disposable home. Measure idle and busy agent trees, per-component stalls, memory, disk, search and rendering. Include a repeatable comparison of recorded transitions for blank frames, jumps and reversals. Verify with a deliberate regression and a clean run. Keep [budgets](architecture.md#budgets) unchanged. Record command, machine, build and results.
+
+## Conversations
+
+**7 · CF, CO, QU, QP and accepted additions to Agents, Composer, Feed, Threads and The app.** Search and outline already navigate unloaded history. Bring questions and replies together, show what blocks a queued message and resume interrupted work explicitly. Keep drafts and permissions independent across two visible conversations. Group child notices without losing a failure, following [bb](https://github.com/get-bb/bb/blob/12ebafd436d09bcdb1e5c3643d3ae234ddcde06a/apps/server/src/services/threads/child-thread-notifications.ts#L95-L119). Verify stale responses, side questions, paste, quotes, history, agent configuration and notice controls. Use the priority 3 rows for follow-on composing, multi-thread, settings and agent controls.
+
+## Review
+
+**8 · WT and accepted file, project, workspace and review additions.** Preserve the tested diff and comment flows. Capture each turn independently of the visible reply, as in [T3 Code](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/apps/server/src/orchestration-v2/CheckpointCaptureService.ts#L24-L63). Offer per-turn changes, search and viewed marks. Preview restore, protect later edits, keep the index and branch untouched and retain a way back. Check renamed and large files, conflicts, failed captures, worktree setup and restore, project commands and review after a restart.
+
+## Trial
+
+**9 · UP and integrated delivery.** Follow [updates](updates.md) and [the trial procedure](architecture.md#temporary-mac-trial-with-local-agents). Test update and rollback beside live stand-ins. Run the separate Mac build with imported settings, projects, optional panels and a local read-only copy of history. Check search, a fresh thread, files, split terminals, panel switching and reopening. Keep credentials, running sessions and the daily application untouched. Public release and installation require separate approval.
+
+## Evidence
+
+Every changed behaviour needs a regression test. Visible changes also need mouse checks in light and dark windows. Record test names in parity and runs in the journal. Run `scripts/check-native --fix`, `agent-heavy -- scripts/check-native --cost`, affected integrated checks and both CI workflows for the delivered commit. A cancelled runner, cross-build or simulation leaves the corresponding live check open. Recheck Kit before finishing. Items marked `ask` or `no` in the feature comparison stay outside these tickets unless the owner changes their scope.
