@@ -492,8 +492,18 @@ def legacy(b, mobile, tmp, shop, site, language):
         b.wait("!!document.querySelector('nav .thread')")
         b.choose("Herdr Native, Website review")
         b.wait("!!document.querySelector('article .text')")
+        assert b.js("""(() => {
+            const buttons = [...document.querySelectorAll('#metrics button, article button.copy')];
+            return buttons.some(b => b.classList.contains('copy')) &&
+                buttons.every(b => {
+                    const box = b.getBoundingClientRect();
+                    const css = getComputedStyle(b);
+                    return parseFloat(css.minHeight) >= 36 && parseFloat(css.minWidth) >= 36 &&
+                        (!box.height || (box.height >= 36 && box.width >= 36));
+                });
+        })()""")
         b.back()
-        print("  Native preview, rejected key, sign-in and open chat", flush=True)
+        print("  Native preview, rejected key, sign-in, chat and 36 px touch targets", flush=True)
 
 
 def browse(b):

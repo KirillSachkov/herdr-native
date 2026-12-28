@@ -90,7 +90,15 @@ fn assets(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
         "192.png",
         "512.png",
     ] {
-        files.insert(format!("/{file}"), read(&mobile, file)?);
+        let mut bytes = read(&mobile, file)?;
+        if file == "style.css" {
+            // Older companions shrink these controls to 32–35 px. Keep
+            // the minimum touch area in the served copy only.
+            bytes.extend_from_slice(
+                b"\n#metrics button,button.copy{min-width:36px;min-height:36px}\n",
+            );
+        }
+        files.insert(format!("/{file}"), bytes);
     }
     for file in [
         "access.js",
