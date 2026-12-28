@@ -13,6 +13,7 @@ mod queue;
 mod recovery;
 mod replies;
 pub(crate) mod resume;
+pub(crate) mod share;
 use crate::desk::*;
 use crate::files::Ask;
 use crate::limits;
@@ -275,6 +276,7 @@ pub struct Model {
     /// What to undo on refusal, by the request number of the client.
     asked: BTreeMap<u64, Asked>,
     resume: resume::Batch,
+    share: share::Batch,
     /// One explicitly selected message, never a request to move the viewport.
     recall: Option<(String, history::Read)>,
     /// Marked by the person while it is on the screen: being there does not read it.
@@ -448,6 +450,7 @@ impl Model {
             awaited: None,
             asked: BTreeMap::new(),
             resume: resume::Batch::default(),
+            share: share::Batch::default(),
             recall: None,
             marked: None,
             over: None,
@@ -610,6 +613,7 @@ impl Model {
     // What the engine says.
 
     fn interrupted(&mut self, cx: &mut Context<Self>) {
+        self.share_interrupted();
         if self.over.as_ref().is_some_and(|o| o.of == "agent-tools") {
             cx.emit(Happened::Tools(None));
         }
@@ -970,6 +974,9 @@ impl Model {
             }
             News::Reply { to, error } if self.resume.pending.contains_key(&to) => {
                 self.resumed(to, error, cx);
+            }
+            News::Reply { to, error } if self.share.pending.contains_key(&to) => {
+                self.share_reply(to, error, cx);
             }
             News::Reply {
                 error: Some(error),

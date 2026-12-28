@@ -77,6 +77,7 @@ pub(super) fn palette(
             }
             "other-thread" | "single-thread" => model.read(cx).desk.beside().is_some(),
             "resume-interrupted" => model.read(cx).has_interruptions(),
+            "share-text" => model.read(cx).can_insert() || model.read(cx).has_receipts(),
             "recall-prompts" | "insert-reference" => model.read(cx).can_insert(),
             _ => true,
         })

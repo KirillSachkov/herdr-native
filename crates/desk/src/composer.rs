@@ -416,6 +416,19 @@ impl Composer {
         cx.notify();
     }
 
+    pub(crate) fn share(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.model.read(cx).has_receipts()
+            && (self.locating.is_some()
+                || !self.notes(cx).is_empty()
+                || self.model.read(cx).desk.draft() != self.draft(cx))
+        {
+            self.model
+                .update(cx, |m, cx| m.say(tr::SHARE_PLAIN.get().into(), cx));
+            return;
+        }
+        crate::model::share::open(&self.model, window, cx);
+    }
+
     /// The arrows go through what the person said here.
     fn recall(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         let words = {
@@ -1305,6 +1318,8 @@ impl Composer {
         });
         // Some agents tell their models only when they are started for it.
         let asks = model.desk.agent_here().is_some_and(|a| a.models.is_empty());
+        let share = wide >= NARROW + 120.
+            && (model.has_receipts() || model.can_insert() && !self.was.is_empty());
         let model_menu = on_button(model_button, "model", &self.model, model_lines, cx);
         let model_menu = model_menu.when(asks, |d| {
             d.capture_any_mouse_down(cx.listener(|composer, _, _, cx| {
@@ -1362,6 +1377,16 @@ impl Composer {
             )
             .when(wide >= NARROW + 40., |d| {
                 d.children(self.park_control(look, cx))
+            })
+            .when(share, |d| {
+                d.child(
+                    button("share-text".into(), "layers", tr::SHARE_TEXT.get(), look)
+                        .debug_selector(|| "share-button".into())
+                        .size(px(28.))
+                        .on_click(
+                            cx.listener(|composer, _, window, cx| composer.share(window, cx)),
+                        ),
+                )
             })
             .children(self.later_button(look, cx))
             .child(div().flex_1().min_w_0())

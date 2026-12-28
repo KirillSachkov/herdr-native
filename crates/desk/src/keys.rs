@@ -42,6 +42,7 @@ pub fn commands() -> Vec<Command> {
         command("prompts", &["cmd-shift-h"], &["ctrl-shift-h"], &Prompts),
         command("recall-prompts", &[], &[], &RecallPrompts),
         command("insert-reference", &[], &[], &InsertReference),
+        command("share-text", &[], &[], &ShareText),
         command("park-draft", &[], &[], &ParkDraft),
         command("close", &["cmd-w"], &["ctrl-shift-w", "ctrl-w"], &CloseTop),
         command(
@@ -529,6 +530,7 @@ pub(super) fn titles(id: &str) -> Option<tr::Text> {
         "prompts" => tr::FIND_YOUR_MESSAGES,
         "recall-prompts" => tr::INSERT_AN_EARLIER_MESSAGE,
         "insert-reference" => tr::INSERT_REFERENCE,
+        "share-text" => tr::SHARE_TEXT,
         "park-draft" => tr::PARK_DRAFT,
         "terminal" => tr::NEW_TERMINAL,
         "side" => tr::TERMINAL_BESIDE_THREAD,

@@ -31,6 +31,7 @@ mod replies;
 mod restore;
 mod sections;
 mod seek;
+mod share;
 mod shortcuts;
 mod sidebar;
 mod slash;

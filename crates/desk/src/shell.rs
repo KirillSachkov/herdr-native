@@ -174,6 +174,7 @@ actions!(
         Prompts,
         RecallPrompts,
         InsertReference,
+        ShareText,
         ParkDraft,
         ListKeys,
         Palette,
@@ -1469,6 +1470,9 @@ impl Render for Shell {
                 shell
                     .composer
                     .update(cx, |composer, cx| composer.references(window, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &ShareText, window, cx| {
+                shell.composer.update(cx, |c, cx| c.share(window, cx));
             }))
             .on_action(cx.listener(|shell, _: &Find, window, cx| {
                 crate::find::open(&shell.model, window, cx);
