@@ -80,6 +80,8 @@ On Windows Server the installer, Cyrillic paths with spaces, import, native Powe
 
 The inbox, queue explanations and two visible conversations passed the window checks in both themes. The Kit 0.23 feed passed both themes through 5,000 turns. Child notifications now group by parent, with a separate link and error state per child. The window can now review interrupted turns before continuing, quote a selection, return a completed side answer or append the original prompt with Alt+Enter. The shortcut searches this chat. A separate palette action finds the latest 60 matching prompts across open and closed local chats. Only a click or Enter fetches the full words for the draft, without attachments.
 
+For manual groups, choose Manual under Groups or Arrange thread in a thread’s menu. A child moves with its parent. Switching back restores the previous grouping. See the [T3 Code sidebar](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/docs/user/thread-sidebar.md#L42-L60) and [bb list](https://github.com/get-bb/bb/blob/12ebafd436d09bcdb1e5c3643d3ae234ddcde06a/plugins/thread-list/PLUGIN_OVERVIEW.md#L5-L11).
+
 A delegated task takes the most capable supported access level within the caller’s limit. A Plan assignment to an agent with no read-only mode is refused. Repeating an assignment checks both conversations again.
 
 A child can now [return a checked object](architecture.md#an-assignment-with-a-structured-answer) through the private command. Tests exercise a correction, a duplicate, a restart, a follow-up and a failed answer.

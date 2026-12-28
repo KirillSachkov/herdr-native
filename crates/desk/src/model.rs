@@ -1809,7 +1809,12 @@ impl Model {
 
     /// Changes what the person sees of the list.
     pub fn change_list(&mut self, change: impl FnOnce(&mut Desk), cx: &mut Context<Self>) {
+        let before = self.desk.kept.list.shape.group;
         change(&mut self.desk);
+        let list = &mut self.desk.kept.list;
+        if list.shape.group == crate::shape::Group::Manual && before != list.shape.group {
+            list.sections.previous = before;
+        }
         self.save(cx);
         cx.notify();
     }
@@ -2823,6 +2828,7 @@ impl Model {
             }
             Do::Transfer(chat) => crate::transfer::open(cx.entity(), chat, window, cx),
             Do::Rename(chat) => self.rename(chat, window, cx),
+            Do::Arrange(edit) => self.arrange(*edit, window, cx),
             Do::Ports(chat) => crate::ports::open(cx.entity(), chat, window, cx),
             Do::Beside(current, next) => {
                 if self.desk.page.chat() == Some(&current) {

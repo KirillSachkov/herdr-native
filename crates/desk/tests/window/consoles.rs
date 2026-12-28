@@ -466,7 +466,11 @@ fn a_new_child_or_unread_thread_cannot_be_marked_unread(cx: &mut TestAppContext)
         scene.press("children-b");
         scene.frame(200);
     }
-    assert_eq!(menu(&mut scene) + 1, idle);
+    // A child also moves with its parent instead of being sorted separately.
+    scene.press_right("row-a");
+    assert!(!scene.sees("arrange-thread"));
+    scene.keys("escape");
+    assert_eq!(menu(&mut scene) + 2, idle);
 }
 
 #[gpui::test]

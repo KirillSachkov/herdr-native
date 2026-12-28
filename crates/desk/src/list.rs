@@ -1,6 +1,8 @@
 //! The list of threads and projects as lines, one after another, by the look
 //! that was chosen: no drawing here. The rules are herdr-kit's.
 
+pub(crate) mod sections;
+
 use crate::desk::{Mark, mark};
 use crate::projects::{Project, Which, of, projects, rank};
 use crate::shape::{Group, Kind, List, Shape, Under};
@@ -25,6 +27,7 @@ const FOLD: &str = "projects";
 pub enum Part {
     Projects,
     Pinned,
+    Section(u64),
     /// Asks something, or broke off.
     Needs,
     Done,
@@ -97,6 +100,7 @@ pub enum More {
 #[serde(default)]
 pub struct Keep {
     pub shape: Shape,
+    pub sections: sections::Sections,
     /// Folded by hand or unfolded, by the project.
     pub folds: BTreeMap<String, bool>,
     /// The project that is unfolded where only one can be; empty for none.
@@ -111,6 +115,7 @@ impl Default for Keep {
     fn default() -> Self {
         Self {
             shape: Shape::default(),
+            sections: sections::Sections::default(),
             folds: BTreeMap::new(),
             one: None,
             only: None,
@@ -323,7 +328,10 @@ impl Source<'_> {
         let is_here = |only: &&str| projects.iter().any(|p| p.path == **only);
         let only = self.keep.only.as_deref();
         let only = only.filter(|_| shape.picks()).filter(is_here);
-        if self.rows.is_empty() && projects.is_empty() {
+        if self.rows.is_empty()
+            && projects.is_empty()
+            && (shape.group != Group::Manual || self.keep.sections.groups.is_empty())
+        {
             return Drawn::default();
         }
         let threads = || self.threads(&shape, only);
@@ -380,7 +388,7 @@ impl Source<'_> {
             return Part::Pinned;
         }
         match group {
-            Group::None => Part::Threads,
+            Group::None | Group::Manual => Part::Threads,
             Group::Status => match self.mark(row) {
                 Some(Mark::Asks | Mark::Failed) => Part::Needs,
                 Some(Mark::Done) => Part::Done,
@@ -494,6 +502,8 @@ impl Source<'_> {
         let families = self.families(|r| only.is_none_or(|path| of(r) == path));
         let live = shape.list == List::Split && !shape.all_threads;
         let today = today(self.now);
+        let sections = &self.keep.sections;
+        let manual = (shape.group == Group::Manual).then(|| sections.positions());
         let mut parts: BTreeMap<Part, Vec<usize>> = BTreeMap::new();
         for (at, row) in self.rows.indexed() {
             if families.nested.contains(&at)
@@ -502,16 +512,25 @@ impl Source<'_> {
             {
                 continue;
             }
-            let part = self.part(row, shape.group, today);
+            let part = match &manual {
+                Some(positions) => positions.of(row).0,
+                None => self.part(row, shape.group, today),
+            };
             parts.entry(part).or_default().push(at);
         }
         let mut lines = vec![];
-        for (part, mut all) in parts {
+        let mut draw = |part, mut all: Vec<usize>, open| {
             let updated = |at: &usize| Reverse(self.rows[*at].updated);
-            match part {
+            match (&manual, part) {
+                (Some(positions), _) => {
+                    all.sort_by_cached_key(|at| positions.of(&self.rows[*at]).1);
+                }
                 // In one piece every thread keeps its place.
-                Part::Pinned | Part::Threads | Part::Works | Part::Projects => {}
-                Part::Needs | Part::Done => all.sort_by_key(|at| {
+                (
+                    _,
+                    Part::Pinned | Part::Section(_) | Part::Threads | Part::Works | Part::Projects,
+                ) => {}
+                (_, Part::Needs | Part::Done) => all.sort_by_key(|at| {
                     let mark = self.mark(&self.rows[*at]);
                     (mark.map_or(usize::MAX, rank), updated(at))
                 }),
@@ -522,8 +541,11 @@ impl Source<'_> {
             lines.push(Line::Head {
                 part,
                 count: all.len(),
-                open: None,
+                open,
             });
+            if open == Some(false) {
+                return;
+            }
             let before = lines.len();
             let rows = all.iter().enumerate();
             let rows = rows.filter(|(n, at)| {
@@ -538,6 +560,23 @@ impl Source<'_> {
                     nested: false,
                 });
             }
+        };
+        if manual.is_some() && !sections.groups.is_empty() {
+            if let Some(rows) = parts.remove(&Part::Pinned) {
+                draw(Part::Pinned, rows, None);
+            }
+            for group in &sections.groups {
+                let part = Part::Section(group.id);
+                draw(
+                    part,
+                    parts.remove(&part).unwrap_or_default(),
+                    Some(!group.folded),
+                );
+            }
+            parts.entry(Part::Threads).or_default();
+        }
+        for (part, all) in parts {
+            draw(part, all, None);
         }
         self.family_lines(lines, shape, &families)
     }

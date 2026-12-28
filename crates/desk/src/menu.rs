@@ -2,6 +2,7 @@
 //! gives it back.
 
 pub(crate) mod links;
+pub use crate::list::sections::Arrange;
 
 use crate::diffs::View;
 use crate::model::Model;
@@ -67,6 +68,7 @@ pub enum Do {
     TakeBack(String),
     Close(String),
     Rename(String),
+    Arrange(Box<Arrange>),
     Ports(String),
     Beside(String, String),
     Transfer(String),
@@ -927,6 +929,11 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                                             Some("open-project-actions".into())
                                         }
                                         Do::Beside(..) => Some("open-beside".into()),
+                                        Do::Arrange(action)
+                                            if matches!(action.as_ref(), Arrange::Pick(_)) =>
+                                        {
+                                            Some("arrange-thread".into())
+                                        }
                                         Do::Branch(..) => Some("branch-from-message".into()),
                                         Do::Quote(..) => Some("quote-selection".into()),
                                         Do::Agent(id) => Some(format!("to-{id}")),

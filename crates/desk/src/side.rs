@@ -2,6 +2,7 @@
 
 mod motion;
 mod prepared;
+mod sections;
 use prepared::{Detail, Prepared};
 
 use crate::desk::{Engine, Mark, Page, closable, mark};
@@ -243,13 +244,37 @@ impl Side {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = ink.look;
+        let manual = ink.shape.group == crate::shape::Group::Manual;
         let words = match part {
             Part::Projects => tr::PROJECTS.get(),
             Part::Pinned => tr::PINNED.get(),
+            Part::Section(id) => self
+                .model
+                .read(cx)
+                .desk
+                .kept
+                .list
+                .sections
+                .group(id)
+                .map_or("", |s| s.name.as_str()),
             Part::Needs => tr::NEED_YOU.get(),
             Part::Done => tr::DONE.get(),
             Part::Works => tr::WORKING.get(),
             Part::Recent => tr::RECENT.get(),
+            Part::Threads
+                if manual
+                    && !self
+                        .model
+                        .read(cx)
+                        .desk
+                        .kept
+                        .list
+                        .sections
+                        .groups
+                        .is_empty() =>
+            {
+                tr::UNGROUPED.get()
+            }
             Part::Threads => tr::THREADS.get(),
             Part::Today => tr::TODAY.get(),
             Part::Yesterday => tr::YESTERDAY.get(),
@@ -273,7 +298,7 @@ impl Side {
             }))
         });
         let line = div()
-            .id(("head", part as usize))
+            .id(gpui::ElementId::Name(format!("head-{part:?}").into()))
             .debug_selector(|| format!("head-{part:?}"))
             .flex()
             .items_center()
@@ -284,8 +309,11 @@ impl Side {
             .pr(px(2.))
             .text_size(px(ink.size.z(SMALL)))
             .text_color(look.dim)
-            .child(words.to_owned())
+            .child(div().min_w_0().truncate().child(words.to_owned()))
             .child(div().opacity(0.7).child(count.to_string()));
+        if manual && matches!(part, Part::Section(_) | Part::Threads) {
+            return self.section(line, part, open, look, cx);
+        }
         let line = match open {
             None => line,
             Some(open) => line
@@ -1170,39 +1198,49 @@ impl Side {
         };
         let menu_of = chat.clone();
         let target = self.model.clone();
-        let card = self
-            .hover(card, &id, cx)
-            .on_press(move |_, cx| {
-                target.update(cx, |model, cx| {
-                    if inbox {
-                        let row = match &open {
-                            Page::Chat(id) => model.desk.row(id),
-                            Page::Terminal(id) => {
-                                model.desk.consoles.iter().find(|r| &r.chat == id)
-                            }
-                            Page::New => None,
-                        };
-                        if !model.desk.inbox || row.and_then(crate::list::inbox_mark).is_none() {
-                            return;
-                        }
-                    }
-                    model.go(open.clone(), cx);
-                });
-            })
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |side, event: &MouseDownEvent, window, cx| {
-                    // Or the press would take the keyboard from the menu.
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    let lines = if console {
-                        console_actions(side.model.read(cx), &menu_of)
-                    } else {
-                        thread_actions(side.model.read(cx), &menu_of)
+        let choose = move |_: &mut Window, cx: &mut gpui::App| {
+            target.update(cx, |model, cx| {
+                if inbox {
+                    let row = match &open {
+                        Page::Chat(id) => model.desk.row(id),
+                        Page::Terminal(id) => model.desk.consoles.iter().find(|r| &r.chat == id),
+                        Page::New => None,
                     };
-                    side.menu(lines, event, window, cx);
-                }),
-            );
+                    if !model.desk.inbox || row.and_then(crate::list::inbox_mark).is_none() {
+                        return;
+                    }
+                }
+                model.go(open.clone(), cx);
+            });
+        };
+        let card = self.hover(card, &id, cx);
+        let card = if shape.group == crate::shape::Group::Manual
+            && !inbox
+            && !child
+            && !console
+            && !nested
+            && saved.is_none()
+            && crate::list::sections::Sections::top(row)
+        {
+            self.sortable(card, row, look, cx)
+                .on_click(move |_, w, cx| choose(w, cx))
+        } else {
+            card.on_press(choose)
+        };
+        let card = card.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |side, event: &MouseDownEvent, window, cx| {
+                // Or the press would take the keyboard from the menu.
+                window.prevent_default();
+                cx.stop_propagation();
+                let lines = if console {
+                    console_actions(side.model.read(cx), &menu_of)
+                } else {
+                    thread_actions(side.model.read(cx), &menu_of)
+                };
+                side.menu(lines, event, window, cx);
+            }),
+        );
         match boxed {
             None => card.into_any_element(),
             // The checkout with the thread on the screen is one box.
@@ -2007,6 +2045,7 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
         );
     }
     lines.push(notification_choice(model, row));
+    lines.extend(sections::for_thread(model, row));
     if idle {
         lines.push(menu::Line::Rule);
         let close = line(tr::CLOSE.get(), Do::Close(menu_of.to_owned()));

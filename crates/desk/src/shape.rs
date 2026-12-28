@@ -23,6 +23,7 @@ pub enum Group {
     None,
     Status,
     Time,
+    Manual,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,6 +321,7 @@ pub fn settings(shape: &Shape) -> [Vec<Setting>; 3] {
         (Group::None, tr::NONE.get()),
         (Group::Status, tr::STATUS.get()),
         (Group::Time, tr::TIME.get()),
+        (Group::Manual, tr::UP_MANUAL.get()),
     ];
     let mut signs = vec![(Sign::Agent, tr::AGENT.get())];
     if has_threads {
