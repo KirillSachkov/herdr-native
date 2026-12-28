@@ -110,9 +110,9 @@ fn environment(profile: &Path) -> Vec<u16> {
         "WINDIR",
     ] {
         let value = match name {
-            "APPDATA" | "LOCALAPPDATA" | "TEMP" | "TMP" | "USERPROFILE" => {
-                Some(profile.as_os_str().to_owned())
-            }
+            "LOCALAPPDATA" => Some(profile.join(r"AppData\Local").into_os_string()),
+            "APPDATA" => Some(profile.join(r"AppData\Roaming").into_os_string()),
+            "TEMP" | "TMP" | "USERPROFILE" => Some(profile.as_os_str().to_owned()),
             _ => std::env::var_os(name),
         };
         if let Some(value) = value {
@@ -133,7 +133,12 @@ pub(in crate::chromium) fn spawn(
     let (hear, write) = io::pipe()?;
     // Keep user data separate from the process's temporary and home
     // directories. Chromium needs its own subdirectory for the profile.
-    client::private::directory(&profile.join("data"))?;
+    // Chrome checks the Windows known folder for the default user data
+    // directory even with an explicit --user-data-dir. SHGetFolderPath
+    // can fail if a new USERPROFILE has no AppData tree yet.
+    for subdir in ["data", "AppData", r"AppData\Local", r"AppData\Roaming"] {
+        client::private::directory(&profile.join(subdir))?;
+    }
     let handles = [read.as_raw_handle(), write.as_raw_handle()];
     let mut line = command(bin, profile)?;
     let mut table = descriptors(handles.map(|h| h as usize));
