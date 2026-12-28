@@ -529,7 +529,8 @@ mod tests {
         let lock = demo.target.open_lock()?;
         lock.try_lock()?;
         assert!(demo.run().is_err());
-        drop(lock);
+        // A process another test is starting can still hold a copy of the handle.
+        lock.unlock()?;
         assert_eq!(demo.run()?.loaded, 0);
 
         let busy = Example::new()?;
