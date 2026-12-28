@@ -166,6 +166,26 @@ fn stroke(mac: bool, key: &str) -> Option<gpui::Keystroke> {
     gpui::Keystroke::parse_with_os(key, os).ok()
 }
 
+fn candidate(key: &gpui::Keystroke) -> Option<String> {
+    let m = key.modifiers;
+    let function = key
+        .key
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=24).contains(&n));
+    if !(function || m.platform || m.control || m.alt) {
+        return None;
+    }
+    let os = if MAC {
+        gpui::OperatingSystem::Mac
+    } else if cfg!(windows) {
+        gpui::OperatingSystem::Windows
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+    normalized(MAC, &key.unparse(os))
+}
+
 fn normalized(mac: bool, key: &str) -> Option<String> {
     key.split_whitespace()
         .map(|part| {
@@ -225,12 +245,14 @@ fn table(mac: bool, own: &Mapping) -> Table {
 // A GPUI app owns one keymap on the UI thread.
 struct Active {
     table: Table,
+    messages: [Table; 2],
     overrides: Mapping,
 }
 
 thread_local! {
     static NOW: std::cell::RefCell<Active> = std::cell::RefCell::new(Active {
         table: table(MAC, &Mapping::new()),
+        messages: [false, true].map(|m| message::table(&Mapping::new(), m)),
         overrides: Mapping::new(),
     });
 }
@@ -343,15 +365,18 @@ fn herdr(value: &serde_json::Value) -> Mapping {
 mod config;
 mod editor;
 mod live;
+mod message;
 pub(crate) use config::Keyboard;
 pub(crate) use editor::edit;
+pub(crate) use message::{MessageKey, custom};
 
-const HISTORY_KEYS: [(&str, ReadChat); 4] = [
-    ("pageup", ReadChat::PageUp),
-    ("pagedown", ReadChat::PageDown),
-    ("home", ReadChat::First),
-    ("end", ReadChat::Last),
-];
+pub(super) fn bind_local(key: &str, action: impl Action, context: &str, cx: &mut App) {
+    let gate = KeyBindingContextPredicate::parse(context).expect("a local key context");
+    match KeyBinding::load(key, Box::new(action), Some(Rc::new(gate)), false, None, cx) {
+        Ok(binding) => cx.bind_keys([binding]),
+        Err(e) => eprintln!("the key {key}: {e:?}"),
+    }
+}
 
 fn bind(own: Mapping, cx: &mut App) {
     let table = table(MAC, &own);
@@ -369,17 +394,24 @@ fn bind(own: Mapping, cx: &mut App) {
             }
         }
     }
+    let overrides = own
+        .into_iter()
+        .filter_map(|(k, v)| Some((normalized(MAC, &k)?, v)))
+        .collect();
     NOW.set(Active {
         table,
-        overrides: own
-            .into_iter()
-            .filter_map(|(k, v)| Some((normalized(MAC, &k)?, v)))
-            .collect(),
+        messages: [false, true].map(|m| message::table(&overrides, m)),
+        overrides,
     });
-    for context in ["EmptyField > Input", "FeedMargins", "Desk"] {
-        for (key, action) in HISTORY_KEYS {
-            if !claimed(key) {
-                cx.bind_keys([KeyBinding::new(key, action, Some(context))]);
+    for (key, action) in [
+        (MessageKey::PageUp, ReadChat::PageUp),
+        (MessageKey::PageDown, ReadChat::PageDown),
+        (MessageKey::First, ReadChat::First),
+        (MessageKey::Last, ReadChat::Last),
+    ] {
+        for chord in key.chords(false) {
+            for context in ["EmptyField > Input", "FeedMargins", "Desk"] {
+                bind_local(&chord, action, context, cx);
             }
         }
     }
@@ -513,21 +545,18 @@ pub(super) fn message_key_free(key: &str) -> bool {
     NOW.with_borrow(|active| !active.overrides.contains_key(key))
 }
 
-pub(super) fn message_tip(words: &str, key: &str) -> String {
-    if message_key_free(key) {
-        format!("{words}  {}", plain(key))
-    } else {
-        words.to_owned()
-    }
+pub(super) fn disabled(key: &str) -> bool {
+    NOW.with_borrow(|a| a.overrides.get(key).is_some_and(Option::is_none))
 }
 
 pub(super) fn send_choice(modified: bool) -> String {
     let key = send_key(modified, false);
     let label = plain(key);
-    if message_key_free(key) {
-        label
-    } else {
-        format!("{label} · {}", tr::KEY_UNBOUND.get())
+    match MessageKey::Send.hint(modified) {
+        Some(active) if active == label => label,
+        Some(active) if message_key_free(key) => format!("{active}, {label}"),
+        Some(active) => format!("{label} → {active}"),
+        None => format!("{label} · {}", tr::KEY_UNBOUND.get()),
     }
 }
 
@@ -592,9 +621,13 @@ pub fn sheet(all: bool, tabs: &crate::guest::Tabs, modified: bool) -> [Vec<Secti
         let name = titles(id).expect("a named command");
         (name.get().to_owned(), names(id, most))
     };
-    let fixed = |label: tr::Text, chord: &str| {
-        let keys = message_key_free(chord).then(|| plain(chord));
-        (label.get().to_owned(), keys.into_iter().collect::<Vec<_>>())
+    let local = |key: MessageKey| {
+        let n = if key == MessageKey::Line && !all {
+            1
+        } else {
+            most
+        };
+        (key.title().get().to_owned(), key.labels(modified, n))
     };
     let mut threads = Vec::new();
     if all {
@@ -633,26 +666,29 @@ pub fn sheet(all: bool, tabs: &crate::guest::Tabs, modified: bool) -> [Vec<Secti
     );
     let mut terminals = vec![row("terminal"), row("split-right"), row("split-down")];
     let mut message = vec![
-        fixed(tr::SEND, send_key(modified, false)),
-        fixed(tr::NEW_LINE, if modified { "enter" } else { "shift-enter" }),
-        fixed(tr::SEND_NOW_IN_MIDDLE_OF_WORK, send_key(modified, true)),
-        fixed(tr::STOP_AGENT, "escape"),
+        local(MessageKey::Send),
+        local(MessageKey::Line),
+        local(MessageKey::Now),
+        local(MessageKey::Stop),
         row("field"),
         row("seek"),
         row("prompts"),
     ];
-    for (title, pair) in [tr::SCROLL_ONE_PAGE, tr::FIRST_AND_LAST_MESSAGES]
-        .into_iter()
-        .zip(HISTORY_KEYS.chunks_exact(2))
-    {
-        let chords: Vec<_> = pair
-            .iter()
-            .filter(|(k, _)| !claimed(k))
-            .map(|(key, _)| plain(key))
+    for (title, pair) in [
+        (
+            tr::SCROLL_ONE_PAGE,
+            [MessageKey::PageUp, MessageKey::PageDown],
+        ),
+        (
+            tr::FIRST_AND_LAST_MESSAGES,
+            [MessageKey::First, MessageKey::Last],
+        ),
+    ] {
+        let chords = pair
+            .into_iter()
+            .flat_map(|key| key.labels(modified, most))
             .collect();
-        if !chords.is_empty() {
-            message.push((title.get().to_owned(), chords))
-        }
+        message.push((title.get().to_owned(), chords));
     }
     let mut window = [
         "files", "changes", "side", "file", "save", "comment", "list",
@@ -666,7 +702,7 @@ pub fn sheet(all: bool, tabs: &crate::guest::Tabs, modified: bool) -> [Vec<Secti
     }
     let mut installed = Vec::new();
     if all {
-        message.push(fixed(tr::EARLIER_MESSAGES_IN_EMPTY_FIELD, "up"));
+        message.extend([local(MessageKey::Earlier), local(MessageKey::Later)]);
         window.extend(
             [
                 "look",

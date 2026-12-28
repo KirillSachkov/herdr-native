@@ -18,7 +18,7 @@ use crate::card;
 use crate::choices::*;
 use crate::desk::{Draft, Page, Press, press};
 use crate::hints::{self, Recall};
-use crate::keys::{message_key_free, message_tip, plain, send_key};
+use crate::keys::{MessageKey, bind_local, message_key_free, send_key};
 use crate::menu::{self, Side, on_button};
 use crate::model::{Happened, Model};
 use crate::notes::{self, Note};
@@ -57,7 +57,8 @@ const FULL: u128 = 85;
 actions!(
     field,
     [
-        HintUp, HintDown, HintTake, HintTab, HintClose, RecallBack, RecallOn, SendNow
+        HintUp, HintDown, HintTake, HintTab, HintClose, RecallBack, RecallOn, SendNow, SendDraft,
+        SteerDraft, IgnoreLine
     ]
 );
 
@@ -114,16 +115,45 @@ pub fn keys(cx: &mut App) {
     if message_key_free(now) {
         cx.bind_keys([KeyBinding::new(now, SendNow, context)]);
     }
+    let field = "MessageField > Input";
+    if crate::keys::disabled("shift-enter") {
+        cx.bind_keys([KeyBinding::new("shift-enter", IgnoreLine, Some(field))]);
+    }
+    for (key, action) in crate::keys::custom() {
+        match action {
+            MessageKey::Send => bind_local(&key, SendDraft, field, cx),
+            MessageKey::Now => bind_local(&key, SteerDraft, field, cx),
+            MessageKey::Line => bind_local(
+                &key,
+                Enter {
+                    secondary: false,
+                    shift: true,
+                },
+                field,
+                cx,
+            ),
+            MessageKey::Stop => {
+                for context in ["Desk", "Desk > Input"] {
+                    bind_local(&key, crate::shell::StopAgent, context, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+    for context in ["EmptyField > Input", "Recall > Input"] {
+        for key in MessageKey::Earlier.chords(false) {
+            bind_local(&key, RecallBack, context, cx);
+        }
+        for key in MessageKey::Later.chords(false) {
+            bind_local(&key, RecallOn, context, cx);
+        }
+    }
     cx.bind_keys([
         KeyBinding::new("up", HintUp, Some("Hints > Input")),
         KeyBinding::new("down", HintDown, Some("Hints > Input")),
         KeyBinding::new("enter", HintTake, Some("Hints > Input")),
         KeyBinding::new("tab", HintTab, Some("Hints > Input")),
         KeyBinding::new("escape", HintClose, Some("Hints > Input")),
-        KeyBinding::new("up", RecallBack, Some("EmptyField > Input")),
-        KeyBinding::new("down", RecallOn, Some("EmptyField > Input")),
-        KeyBinding::new("up", RecallBack, Some("Recall > Input")),
-        KeyBinding::new("down", RecallOn, Some("Recall > Input")),
     ]);
 }
 
@@ -1114,7 +1144,8 @@ impl Composer {
 
     fn round(&self, look: Look, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let press = self.press(cx);
-        let send = send_key(self.model.read(cx).desk.send_modified(), false);
+        let modified = self.model.read(cx).desk.send_modified();
+        let send = MessageKey::Send;
         let (mark, tip, key) = match press {
             Press::Nothing | Press::Send => ("arrow-up", tr::SEND.get(), send),
             Press::Reply => ("arrow-up", tr::REPLY.get(), send),
@@ -1122,7 +1153,7 @@ impl Composer {
                 let words = tr::SEND_WHEN_IT_FINISHES.get();
                 ("clock", words, send)
             }
-            Press::Stop => ("square", tr::STOP.get(), "escape"),
+            Press::Stop => ("square", tr::STOP.get(), MessageKey::Stop),
         };
         // The first update can say Working before the receipt arrives.
         // Another press in this interval must not stop the new turn.
@@ -1142,14 +1173,14 @@ impl Composer {
         let tip: SharedString = if busy.is_some() {
             label.into()
         } else {
-            message_tip(wait.as_deref().unwrap_or(tip), key).into()
+            key.tip(modified, wait.as_deref().unwrap_or(tip)).into()
         };
         div()
             .id("send")
             .role(gpui::Role::Button)
             .aria_label(label)
-            .when(!off && message_key_free(key), |d| {
-                d.aria_keyshortcuts(plain(key))
+            .when_some(key.hint(modified).filter(|_| !off), |d, label| {
+                d.aria_keyshortcuts(label)
             })
             .flex()
             .flex_none()
@@ -1208,10 +1239,7 @@ impl Composer {
             button(
                 "at-once".into(),
                 "arrow-up",
-                &message_tip(
-                    tr::SEND_NOW.get(),
-                    send_key(model.desk.send_modified(), true),
-                ),
+                &MessageKey::Now.tip(model.desk.send_modified(), tr::SEND_NOW.get()),
                 look,
             )
             .debug_selector(|| "at-once".into())
@@ -1809,6 +1837,7 @@ impl Render for Composer {
         };
         let mut field_context = gpui::KeyContext::default();
         field_context.add(context);
+        field_context.add("MessageField");
         if self.model.read(cx).desk.send_modified() {
             field_context.add("ModifiedSend");
         }
@@ -1860,6 +1889,13 @@ impl Render for Composer {
                         cx.propagate();
                     }
                 }))
+                .on_action(cx.listener(|composer, _: &SendDraft, window, cx| {
+                    composer.enter(false, window, cx)
+                }))
+                .on_action(cx.listener(|composer, _: &SteerDraft, window, cx| {
+                    composer.enter(true, window, cx)
+                }))
+                .on_action(cx.listener(|_, _: &IgnoreLine, _, _| {}))
                 .on_action(cx.listener(|composer, _: &HintUp, _, cx| {
                     composer.offer.step(-1);
                     cx.notify();

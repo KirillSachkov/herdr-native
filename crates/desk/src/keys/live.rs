@@ -154,6 +154,7 @@ impl Shell {
             m.keyboard = Some(Keyboard {
                 native: files.native.clone(),
                 profile: files.profile.clone(),
+                modified: m.desk.send_modified(),
                 tabs,
             })
         });

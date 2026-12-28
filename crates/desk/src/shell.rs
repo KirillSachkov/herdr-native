@@ -168,6 +168,7 @@ actions!(
         CommentHere,
         ToField,
         StopTurn,
+        StopAgent,
         Find,
         /// In the conversation on the screen.
         Seek,
@@ -1604,6 +1605,11 @@ impl Render for Shell {
                 shell.model.update(cx, |_, cx| cx.emit(Happened::Field))
             }))
             .on_action(cx.listener(|shell, _: &StopTurn, window, cx| shell.escape(window, cx)))
+            .on_action(cx.listener(|shell, _: &StopAgent, _, cx| {
+                if shell.model.read(cx).is_bare() {
+                    shell.model.update(cx, |model, cx| model.stop(cx));
+                }
+            }))
             .on_action(cx.listener(|shell, nth: &Nth, _, cx| {
                 shell.model.update(cx, |model, cx| {
                     if let Some(page) = model.desk.at(nth.0 - 1) {

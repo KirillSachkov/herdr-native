@@ -1,9 +1,9 @@
 //! A searchable editor of window commands and installed tabs. Capture is
 //! confined to the focused control and runs before command dispatch.
 use super::{
-    MAC, commands,
+    commands,
     config::{Failure, Keyboard, Settings},
-    normalized, plain, titles,
+    plain, titles,
 };
 use crate::{Model, over};
 use feed::{
@@ -51,6 +51,14 @@ fn entries(keyboard: &Keyboard) -> Vec<Entry> {
             ru: label(text.ru),
         });
     }
+    list.extend(super::message::MESSAGES.into_iter().map(|action| {
+        let title = action.title();
+        Entry {
+            id: action.id().to_owned(),
+            en: title.en.to_owned(),
+            ru: title.ru.to_owned(),
+        }
+    }));
     for (id, en, ru) in &keyboard.tabs {
         list.push(Entry {
             id: format!("tab-{id}"),
@@ -166,26 +174,6 @@ pub(crate) fn edit(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
     )
 }
 
-fn candidate(key: &Keystroke) -> Option<String> {
-    let m = key.modifiers;
-    let function = key
-        .key
-        .strip_prefix('f')
-        .and_then(|n| n.parse::<u8>().ok())
-        .is_some_and(|n| (1..=24).contains(&n));
-    if !(function || m.platform || m.control || m.alt) {
-        return None;
-    }
-    let os = if MAC {
-        gpui::OperatingSystem::Mac
-    } else if cfg!(windows) {
-        gpui::OperatingSystem::Windows
-    } else {
-        gpui::OperatingSystem::Linux
-    };
-    normalized(MAC, &key.unparse(os))
-}
-
 impl Editor {
     fn read_or_write(
         &mut self,
@@ -196,7 +184,8 @@ impl Editor {
         self.busy = true;
         self.problem = None;
         self.recording = None;
-        let keyboard = self.keyboard.clone();
+        let mut keyboard = self.keyboard.clone();
+        keyboard.modified = self.model.read(cx).desk.send_modified();
         let task = cx.background_executor().spawn(async move {
             match changed {
                 Some(next) => next.save(&keyboard),
@@ -253,7 +242,10 @@ impl Editor {
         let Some(record) = &mut self.recording else {
             return;
         };
-        if let Some(value) = candidate(key) {
+        let owner = self.selected.map(|index| self.entries[index].id.as_str());
+        if let Some(value) =
+            super::candidate(key).filter(|k| owner.is_none_or(|id| super::message::valid(id, k)))
+        {
             record.key = Some(value);
             self.problem = None;
             self.controls.focus("shortcut-save", window, cx);
@@ -459,22 +451,9 @@ impl Editor {
                         .find(|r| r.id == owner)
                         .map(Entry::title);
                 }
-                // A different project can require modified Enter to send.
-                // Warn even when the current project uses plain Enter.
-                if !super::message_key_free(k) {
-                    return None;
-                }
-                if k == super::send_key(true, true) {
-                    Some(tr::SEND_NOW_IN_MIDDLE_OF_WORK.get())
-                } else if k == super::send_key(true, false) {
-                    Some(if self.model.read(cx).desk.send_modified() {
-                        tr::SEND.get()
-                    } else {
-                        tr::SEND_NOW_IN_MIDDLE_OF_WORK.get()
-                    })
-                } else {
-                    None
-                }
+                // Another project may use the shifted chord to steer a turn.
+                (id != "now" && k == super::send_key(true, true) && super::message_key_free(k))
+                    .then(|| tr::SEND_NOW_IN_MIDDLE_OF_WORK.get())
             });
             let word = key
                 .map(plain)

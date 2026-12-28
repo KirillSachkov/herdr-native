@@ -470,3 +470,156 @@ fn the_same_find_binding_wins_before_and_after_changing_the_send_preference(
     scene.press("send");
     assert_eq!(scene.sent(), [("private draft".into(), false)]);
 }
+
+fn file_keys(scene: &mut Scene, text: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keys.json");
+    fs::write(&path, text).unwrap();
+    scene.shell.update(&mut scene.cx, |shell, cx| {
+        shell.watch_keys(path, Rc::new(Fixtures), cx)
+    });
+    scene.frame(80);
+    dir
+}
+
+#[gpui::test]
+fn replacing_send_in_settings_only_sends_from_the_message_field(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("keys.json");
+    fs::write(&file, "{}").unwrap();
+    let mut scene = editor(cx, &file);
+    scene.write("send");
+    scene.press("shortcut-send");
+    scene.press("shortcut-replace-0");
+    scene.keys("f9");
+    scene.press("shortcut-save");
+    scene.frame(1200);
+    let read: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(read["f9"], "send");
+    assert_eq!(read.get("enter"), Some(&serde_json::Value::Null));
+    scene.keys("f9 escape");
+    assert!(scene.sent().is_empty());
+    assert_eq!(chord(&mut scene, "Send"), "F9");
+    scene.keys("enter cmd-k f9");
+    assert!(scene.sent().is_empty());
+    assert_eq!(over(&scene), Some("find"));
+    scene.keys("escape");
+    assert_eq!(scene.field(), "private draft");
+    scene.keys("f9");
+    assert_eq!(scene.sent(), [("private draft".into(), false)]);
+}
+
+#[gpui::test]
+fn extra_chords_for_lines_and_steering_cannot_turn_a_letter_into_a_send(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(
+        cx,
+        Head {
+            status: Status::Working,
+            ..Head::default()
+        },
+    );
+    let _home = file_keys(
+        &mut scene,
+        r#"{"x":"send","shift-enter":null,"f7":"newline","f8":"now","secondary-enter":null}"#,
+    );
+    scene.adapter(true);
+    scene.keys("x");
+    assert!(scene.sent().is_empty());
+    scene.write("one");
+    scene.keys("shift-enter");
+    assert!(!scene.field().contains('\n'));
+    scene.keys("f7");
+    scene.write("two");
+    let draft = scene.field();
+    assert!(draft.ends_with("one\ntwo"));
+    help(&mut scene);
+    assert_eq!(chord(&mut scene, "New line"), "F7");
+    assert_eq!(
+        chord(&mut scene, "Send now, in the middle of the work"),
+        "F8"
+    );
+    scene.keys("escape cmd-enter");
+    assert!(scene.sent().is_empty());
+    scene.keys("f8");
+    assert_eq!(scene.sent(), [(draft, true)]);
+}
+
+#[gpui::test]
+fn a_new_stop_key_leaves_escape_for_the_menu(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(
+        cx,
+        Head {
+            status: Status::Working,
+            ..Head::default()
+        },
+    );
+    let _home = file_keys(&mut scene, r#"{"escape":null,"f7":"stop"}"#);
+    scene.adapter(true);
+    assert_eq!(chord(&mut scene, "Stop"), "F7");
+    scene.press("model");
+    scene.keys("escape escape");
+    assert!(scene.asked().is_empty());
+    scene.keys("f7");
+    assert!(matches!(
+        scene.asked().as_slice(),
+        [Request::Stop { turn: 7, .. }]
+    ));
+}
+
+#[gpui::test]
+fn custom_history_keys_leave_words_and_their_cursor_alone(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let _home = file_keys(
+        &mut scene,
+        r#"{"f7":"earlier-draft","f8":"later-draft","f9":"pageup","f10":"pagedown","f11":"first","f12":"last"}"#,
+    );
+    let items = (0..100)
+        .map(|i| Item {
+            id: format!("msg-{i}"),
+            at: i,
+            end: None,
+            over: true,
+            body: Body::User(Said {
+                transition: None,
+                text: format!("note {i}"),
+                files: vec![],
+                mid: false,
+                reached: Reached::Taken,
+                turn: None,
+            }),
+        })
+        .collect();
+    scene.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items,
+        head: Box::default(),
+    })]);
+    scene.frame(80);
+    let top = |s: &Scene| {
+        s.model(|m| m.here().unwrap().feed.clone())
+            .read_with(&s.cx, |f, _| f.list().logical_scroll_top().item_ix)
+    };
+    let end = top(&scene);
+    scene.keys("f9");
+    scene.frame(70);
+    assert!(top(&scene) < end);
+    scene.keys("f10");
+    scene.frame(70);
+    assert_eq!(top(&scene), end);
+    scene.keys("f11");
+    scene.frame(70);
+    assert_eq!(top(&scene), 0);
+    scene.keys("f12");
+    scene.frame(70);
+    assert_eq!(top(&scene), end);
+    scene.keys("f7 f7");
+    assert_eq!(scene.field(), "note 98");
+    scene.keys("f8");
+    assert_eq!(scene.field(), "note 99");
+    scene.write("!");
+    scene.keys("left f7 f11 f9");
+    scene.write("?");
+    assert_eq!(scene.field(), "note 99?!");
+    assert_eq!(top(&scene), end);
+}

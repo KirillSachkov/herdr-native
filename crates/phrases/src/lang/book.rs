@@ -657,6 +657,10 @@ labels! {
     KEY_ADD: "Add shortcut", "Добавить сочетание";
     KEY_PRESS: "Press a shortcut or Escape to cancel", "Нажми сочетание или Escape для отмены";
     KEY_REASSIGN: "Reassign", "Переназначить";
+    KEY_LATER_DRAFT: "Next message in input history", "Следующее сообщение в истории ввода";
+    KEY_PAGE_UP: "Scroll up a page", "На страницу вверх";
+    KEY_PAGE_DOWN: "Scroll down a page", "На страницу вниз";
+    KEY_FIRST_MESSAGE: "To the first message", "К первому сообщению";
     KEY_UNBOUND: "No shortcut", "Нет сочетания";
     KEY_NEEDS_MODIFIER: "Use a modifier or a function key so you can still type.", "Используй сочетание с модификатором или функциональную клавишу, чтобы сохранить ввод текста.";
     KEY_CHANGED: "Shortcuts changed on disk. Reload before editing.", "Сочетания изменились на диске. Обнови список перед правкой.";

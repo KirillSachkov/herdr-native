@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Keyboard {
     pub native: PathBuf,
     pub profile: Option<PathBuf>,
+    pub modified: bool,
     pub tabs: Vec<(String, String, String)>,
 }
 
@@ -28,6 +29,7 @@ pub(super) struct Settings {
     inherited: Mapping,
     own: Mapping,
     pub active: Table,
+    modified: bool,
 }
 
 pub(super) fn merged(inherited: &Mapping, own: &Mapping) -> Mapping {
@@ -38,8 +40,9 @@ pub(super) fn merged(inherited: &Mapping, own: &Mapping) -> Mapping {
         .collect()
 }
 
-fn keys(written: &Mapping) -> Table {
+fn keys(written: &Mapping, modified: bool) -> Table {
     let mut result = table(MAC, written);
+    result.extend(super::message::table(written, modified));
     for (key, action) in written {
         if let Some(id) = action.as_ref().filter(|id| id.starts_with("tab-")) {
             result.entry(id.clone()).or_default().push(key.clone());
@@ -108,9 +111,10 @@ impl Keyboard {
         } else {
             Mapping::new()
         };
-        let active = keys(&merged(&inherited, &own));
+        let active = keys(&merged(&inherited, &own), self.modified);
         Ok(Settings {
             before,
+            modified: self.modified,
             own,
             inherited,
             active,
@@ -167,7 +171,7 @@ impl Settings {
 
     /// Keep a shortcut deliberately reassigned to a different command.
     pub fn reset(&mut self, id: &str) {
-        let base = keys(&merged(&self.inherited, &Mapping::new()));
+        let base = keys(&merged(&self.inherited, &Mapping::new()), self.modified);
         self.own.retain(|key, owner| {
             if let Some(owner) = owner {
                 return owner != id;
@@ -229,6 +233,7 @@ mod tests {
             native: dir.join("keys.json"),
             profile: Some(dir.join("profile.json")),
             tabs: Vec::new(),
+            modified: false,
         }
     }
 
