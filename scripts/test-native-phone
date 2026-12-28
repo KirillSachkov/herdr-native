@@ -12,6 +12,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 from phone.companion import smoke
+from phone.pwa import offline_shell
 
 
 def build():
@@ -59,6 +60,7 @@ def main():
         if "1 passed" not in result:
             raise RuntimeError(f"Expected {name} to run")
         if args.browser:
+            offline_shell(mobile, env["HERDR_PHONE_ENGINE"], args.browser)
             for locale, theme in [("ru-RU", "light"), ("en-US", "dark")]:
                 folder = tmp / theme
                 folder.mkdir()

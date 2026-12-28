@@ -64,6 +64,26 @@ fn read(root: &Path, name: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn shell_worker(bytes: Vec<u8>) -> Vec<u8> {
+    // KirillSachkov/herdr-kit@98207c2e2170d1381e7454fcb961d9475448f9ed
+    // (mobile/sw.js, MIT) removes only the preceding version.
+    // CacheStorage.match searches oldest first, including unrelated entries.
+    // Keep the companion's choice of cache, assets and update policy.
+    if let Ok(script) = std::str::from_utf8(&bytes)
+        && script.starts_with("const cache = \"kit-shell-v")
+        && script.contains("caches.open(cache)")
+        && script.contains("catch(() => caches.match(e.request))")
+    {
+        return script
+            .replace(
+                "catch(() => caches.match(e.request))",
+                "catch(() => caches.match(e.request, {cacheName: cache}))",
+            )
+            .into_bytes();
+    }
+    bytes
+}
+
 fn assets(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let mobile = folder.canonicalize()?;
     let kit = mobile
@@ -94,6 +114,8 @@ fn assets(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
         if file == "style.css" {
             // Only the served copy gets these fixes for older companions.
             bytes.extend_from_slice(include_bytes!("touch.css"));
+        } else if file == "sw.js" {
+            bytes = shell_worker(bytes);
         }
         files.insert(format!("/{file}"), bytes);
     }

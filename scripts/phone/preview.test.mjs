@@ -10,6 +10,7 @@ import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
+import { checkCache } from "./cache.mjs";
 
 const { WebSocket } = createRequire(process.env.HERDR_PHONE_MODULE)("ws");
 
@@ -108,5 +109,7 @@ test("preview serves only its companion and authenticates before reaching the en
   assert.equal(await login(other), 4001);
   assert.equal(connections, 0);
   assert.equal(await login(key), 4010);
+  assert.equal(connections, 1);
+  await checkCache(visit, origin);
   assert.equal(connections, 1);
 });

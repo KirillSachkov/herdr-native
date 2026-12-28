@@ -88,6 +88,13 @@
       ]
     },
     {
+      "name": "herdr-kit (offline mobile shell cache selection)",
+      "source": "https://github.com/KirillSachkov/herdr-kit/tree/98207c2e2170d1381e7454fcb961d9475448f9ed/mobile/sw.js",
+      "files": [
+        "licenses/herdr-kit-MIT.txt"
+      ]
+    },
+    {
       "name": "herdr-kit (foreground step and summary of a run)",
       "source": "https://github.com/KirillSachkov/herdr-kit/tree/3fad4fe8c2d7274e0f1caa80c0284ab5d9396ae5",
       "files": [
