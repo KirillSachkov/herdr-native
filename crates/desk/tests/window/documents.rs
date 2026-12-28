@@ -166,6 +166,50 @@ fn document(words: &str) -> Vec<u8> {
 }
 
 #[gpui::test]
+fn dragging_below_a_document_never_copies_the_chat_beside_it(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let chat = (0..35)
+        .map(|id| format!("Order number {id}.\n\n"))
+        .collect::<String>();
+    files.hear(vec![Word::News(News::Chat {
+        chat: "a".into(),
+        start: 0,
+        items: vec![super::back::text("orders", &chat)],
+        head: Box::default(),
+    })]);
+    files.put("plan.docx", document("First part"));
+    files.moved();
+    files.link("plan.docx");
+    files.frame(150);
+    let first = files.bounds("part-1");
+    let last = files.bounds("part-3");
+    // Start on a letter, then in the left margin two pixels before it.
+    for offset in [39., 34.] {
+        let from = first.origin + point(px(offset), px(15.));
+        let end = last.origin + point(px(176.), px(152.));
+        let left = gpui::MouseButton::Left;
+        let none = Modifiers::default();
+        files.cx.simulate_mouse_down(from, left, none);
+        files
+            .cx
+            .simulate_mouse_move(from + point(px(68.), px(1.)), left, none);
+        files.cx.simulate_mouse_move(end, left, none);
+        files.cx.simulate_mouse_up(end, left, none);
+        files.frame(16);
+        let selected = files.cx.update(gpui_base::TextSelection::selected_text);
+        assert!(
+            selected.contains("part") && selected.contains("Last.") && !selected.contains("Order"),
+            "{first:?} {last:?} {selected:?}"
+        );
+        files.keys("cmd-c");
+        let copied = files
+            .cx
+            .update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(copied.as_deref(), Some("First part\n\nLast."));
+    }
+}
+
+#[gpui::test]
 fn a_document_is_a_page_that_is_only_read(cx: &mut TestAppContext) {
     let mut files = Files::open(cx);
     files.put("plan.docx", document("The plan"));

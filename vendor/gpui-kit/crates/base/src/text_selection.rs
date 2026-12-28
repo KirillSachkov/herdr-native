@@ -222,6 +222,8 @@ pub struct TextSelectionRegistration {
     scope: TextSelectionScopeId,
     // HERDR: confines drags to one host surface (e.g. a single mod's ShellRoot).
     boundary: Option<EntityId>,
+    // HERDR (B40): gaps between paragraphs belong to the same surface.
+    boundary_bounds: Option<Bounds<Pixels>>,
     document_order: u64,
     paint_order: bool,
     text_bounds: Vec<Bounds<Pixels>>,
@@ -239,6 +241,7 @@ impl TextSelectionRegistration {
             scroll_offset: Point::default(),
             scope: TextSelectionScopeId::default(),
             boundary: None,
+            boundary_bounds: None,
             document_order: 0,
             paint_order: false,
             text_bounds: Vec::new(),
@@ -970,8 +973,12 @@ impl TextSelectionHandle {
             registration.scope = scope;
         }
         // HERDR: inherit the enclosing host surface boundary, if any.
-        registration.boundary =
-            current_text_selection_boundary(window.window_handle().window_id(), cx);
+        if let Some((id, bounds)) =
+            current_text_selection_boundary(window.window_handle().window_id(), cx)
+        {
+            registration.boundary = Some(id);
+            registration.boundary_bounds = Some(bounds);
+        }
         let Some(state) = WindowSelectionState::existing(window, cx) else {
             return;
         };
@@ -2543,6 +2550,16 @@ impl WindowSelectionState {
                     hit = Some((registration.clone(), area));
                 }
             }
+            // HERDR (B40): a press in the margin has no hitbox. Restrict its
+            // fallback to the pane under the pointer. Once anchored, a drag
+            // can still run past the pane's edges to select off-screen text.
+            if boundary.is_none()
+                && participant_geometry
+                    .boundary_bounds
+                    .is_some_and(|bounds| !bounds.contains(&position))
+            {
+                continue;
+            }
             if participant_geometry.bounds.top() <= position.y
                 && predecessor.as_ref().is_none_or(|best| {
                     participant_geometry.bounds.top() > best.registration.bounds.top()
@@ -2890,7 +2907,17 @@ struct TextSelectionScopeStacks(HashMap<gpui::WindowId, Vec<TextSelectionContext
 #[derive(Clone, Copy, Default)]
 struct TextSelectionContext {
     scope: Option<TextSelectionScopeId>,
-    boundary: Option<EntityId>,
+    boundary: Option<(EntityId, Bounds<Pixels>)>,
+}
+
+impl TextSelectionContext {
+    // HERDR (B40): the surface area is known after layout.
+    fn at(mut self, bounds: Bounds<Pixels>) -> Self {
+        if let Some((_, area)) = &mut self.boundary {
+            *area = bounds;
+        }
+        self
+    }
 }
 
 impl Global for TextSelectionScopeStacks {}
@@ -2953,7 +2980,10 @@ fn with_text_selection_scope<T>(
     )
 }
 
-fn current_text_selection_boundary(window_id: gpui::WindowId, cx: &App) -> Option<EntityId> {
+fn current_text_selection_boundary(
+    window_id: gpui::WindowId,
+    cx: &App,
+) -> Option<(EntityId, Bounds<Pixels>)> {
     cx.has_global::<TextSelectionScopeStacks>()
         .then(|| {
             cx.global::<TextSelectionScopeStacks>()
@@ -2989,7 +3019,7 @@ impl TextSelection {
         TextSelectionScopeMarker {
             context: TextSelectionContext {
                 scope: None,
-                boundary: Some(id),
+                boundary: Some((id, Bounds::default())),
             },
             element: element.into_element(),
         }
@@ -3291,7 +3321,7 @@ impl<E: Element> Element for TextSelectionScopeMarker<E> {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let window_id = window.window_handle().window_id();
-        with_text_selection_context(window_id, self.context, cx, |cx| {
+        with_text_selection_context(window_id, self.context.at(bounds), cx, |cx| {
             self.element
                 .prepaint(id, inspector_id, bounds, request_layout, window, cx)
         })
@@ -3308,7 +3338,7 @@ impl<E: Element> Element for TextSelectionScopeMarker<E> {
         cx: &mut App,
     ) {
         let window_id = window.window_handle().window_id();
-        with_text_selection_context(window_id, self.context, cx, |cx| {
+        with_text_selection_context(window_id, self.context.at(bounds), cx, |cx| {
             self.element.paint(
                 id,
                 inspector_id,

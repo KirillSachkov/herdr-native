@@ -847,7 +847,7 @@ impl Render for Feed {
         });
         let measured = feed.clone();
         let progress = self.progress(look, cx);
-        div()
+        let content = div()
             .size_full()
             .relative()
             .track_focus(&self.margins)
@@ -867,6 +867,8 @@ impl Render for Feed {
                 if text.trim().is_empty() {
                     cx.propagate();
                 } else {
+                    // Match a copy started directly on the first letter.
+                    let text = text.trim_end_matches('\n').to_owned();
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             })
@@ -925,6 +927,9 @@ impl Render for Feed {
             .children(progress)
             .children(back)
             .children(self.message_rail(look, window, cx))
-            .children(self.large(cx))
+            .children(self.large(cx));
+        // A page and the conversation beside it each have their own reading
+        // order. Drags below the last paragraph stay with the original pane.
+        gpui_base::TextSelection::boundary(cx.entity_id(), content)
     }
 }
