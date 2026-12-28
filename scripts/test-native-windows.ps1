@@ -61,13 +61,19 @@ function Start-HerdrNativeProbe($Program, $Arguments, $AppDirectory, $EngineDire
     }
 }
 
-function Complete-HerdrNativeProbe($Run, $Expected = 0) {
+function Complete-HerdrNativeProbe($Run, $Expected = 0, [switch]$StopEngine) {
     $process = $Run.Process
     try {
-        if (-not $process.WaitForExit(20000)) {
-            $process.Kill()
-            $process.WaitForExit()
-            throw 'Native command timed out.'
+        try {
+            if (-not $process.WaitForExit(20000)) {
+                $process.Kill()
+                $process.WaitForExit()
+                throw 'Native command timed out.'
+            }
+        } finally {
+            # The engine outlives the window. An inherited handle can keep
+            # its diagnostics pipe open until this private engine exits too.
+            if ($StopEngine) { Stop-HerdrScratchEngine }
         }
         if (-not $Run.Errors.Wait(5000)) { throw 'A child kept the diagnostics pipe open.' }
         $errors = $Run.Errors.GetAwaiter().GetResult()
@@ -77,6 +83,23 @@ function Complete-HerdrNativeProbe($Run, $Expected = 0) {
         return $errors
     } finally {
         $process.Dispose()
+    }
+}
+
+function Stop-HerdrScratchEngine {
+    try {
+        $stop = Start-HerdrNativeProbe $engineExe 'stop' $app
+        $null = Complete-HerdrNativeProbe $stop
+    } finally {
+        # The acknowledgement can precede process exit. Only our private
+        # copy can keep this particular executable busy.
+        foreach ($child in (Get-Process -Name 'herdr-native-engine' -ErrorAction SilentlyContinue)) {
+            if ($child.Path -eq $engineExe -and -not $child.WaitForExit(5000)) {
+                $child.Kill()
+                $child.WaitForExit()
+                throw 'The scratch engine did not shut down normally.'
+            }
+        }
     }
 }
 
@@ -181,12 +204,13 @@ function Test-HerdrNativeWindow($Mode) {
         } elseif (-not $process.HasExited) {
             throw "Timed out waiting for a visible Native $Mode window."
         }
-        try { $log = Complete-HerdrNativeProbe $run }
+        try { $log = Complete-HerdrNativeProbe $run -StopEngine }
         finally { $process = $null }
         if (-not $visible -or $log -notmatch "native theme $Mode" -or $log -notmatch 'drawn [1-9]' -or
             $log -notmatch 'native engine connected') {
             throw "The $Mode window did not draw and connect to the engine. $log"
         }
+        Write-Host "Native Windows GPUI window $Mode opened, drew and connected to its engine."
     } finally {
         if ($process) {
             if (-not $process.HasExited) {
@@ -194,20 +218,7 @@ function Test-HerdrNativeWindow($Mode) {
                 $process.WaitForExit()
             }
             $process.Dispose()
-        }
-        try {
-            $stop = Start-HerdrNativeProbe $engineExe 'stop' $app
-            $null = Complete-HerdrNativeProbe $stop
-        } finally {
-            # The acknowledgement can precede process exit. Only our private
-            # copy can keep this particular executable busy.
-            foreach ($child in (Get-Process -Name 'herdr-native-engine' -ErrorAction SilentlyContinue)) {
-                if ($child.Path -eq $engineExe -and -not $child.WaitForExit(5000)) {
-                    $child.Kill()
-                    $child.WaitForExit()
-                    throw 'The scratch engine did not shut down normally.'
-                }
-            }
+            Stop-HerdrScratchEngine
         }
     }
 }
