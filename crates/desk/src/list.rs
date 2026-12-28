@@ -318,13 +318,18 @@ impl Families {
 
 impl Source<'_> {
     pub fn draw(&self) -> Drawn {
+        self.draw_with(|_| true)
+    }
+
+    pub(crate) fn draw_with(&self, show: impl FnMut(&mut Project) -> bool) -> Drawn {
         let shape = self.keep.shape.sound();
         let which = Which {
             mine: shape.mine,
             // Where the threads have no list of their own.
             strays: shape.list == List::Projects,
         };
-        let projects = projects(self.rows.iter(), self.told, self.now, which);
+        let mut projects = projects(self.rows.iter(), self.told, self.now, which);
+        projects.retain_mut(show);
         let is_here = |only: &&str| projects.iter().any(|p| p.path == **only);
         let only = self.keep.only.as_deref();
         let only = only.filter(|_| shape.picks()).filter(is_here);

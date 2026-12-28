@@ -60,6 +60,8 @@ pub enum Do {
     Access(Option<Access>),
     Folder(String),
     AddFolder,
+    Scratch,
+    MakeProject(String),
     PickTerminalFolder,
     /// A new thread in this project.
     NewIn(String),
@@ -925,6 +927,8 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                                     match &pick.act {
                                         Do::Asset(action) => Some(format!("asset-{}", action.id())),
                                         Do::ConfigureAgent => Some("open-agent-profile".into()),
+                                        Do::Scratch => Some("no-project".into()),
+                                        Do::MakeProject(_) => Some("make-project".into()),
                                         Do::Installers => Some("agent-installers".into()),
                                         Do::Transfer(_) => Some("transfer-from-thread".into()),
                                         Do::ProjectActions(_) => {

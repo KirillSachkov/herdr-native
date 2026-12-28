@@ -12,8 +12,11 @@ use talk::wire::PhoneAction;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
-#[derive(Clone, Default)]
-pub(super) struct Checks(Arc<OnceLock<mpsc::SyncSender<Job>>>);
+#[derive(Clone)]
+pub(super) struct Checks {
+    profile: Arc<Path>,
+    workers: Arc<OnceLock<mpsc::SyncSender<Job>>>,
+}
 
 struct Job {
     place: Place,
@@ -51,7 +54,7 @@ pub(super) struct Place {
 }
 
 impl Place {
-    fn check(&self) -> Outcome {
+    fn check(&self, profile: &Path) -> Outcome {
         let resolved = self
             .project
             .as_ref()
@@ -64,7 +67,7 @@ impl Place {
                 detail: format!("{why:#}"),
             })?;
         let path = resolved.as_deref().unwrap_or(&self.folder);
-        directory(path).map_err(|why| Issue::new(why, path))?;
+        destination(profile, path).map_err(|why| Issue::new(why, path))?;
         let stamps = if self.files.is_empty() {
             vec![]
         } else {
@@ -135,6 +138,11 @@ fn unavailable(path: &str, kind: ErrorKind) -> Refusal {
     }
 }
 
+pub(super) fn destination(profile: &Path, path: &str) -> Result<(), Refusal> {
+    client::place::worktree::space::check(profile, path).map_err(|_| Refusal::FolderUnavailable)?;
+    directory(path)
+}
+
 pub(crate) fn directory(path: &str) -> Result<(), Refusal> {
     if crate::wsl::folder(path).is_err() {
         return Err(Refusal::FolderUnavailable);
@@ -169,6 +177,13 @@ fn workers(check: impl Fn(&Place) -> Outcome + Clone + Send + 'static) -> mpsc::
 }
 
 impl Checks {
+    pub(super) fn new(home: &client::Home) -> Self {
+        Self {
+            profile: home.path().into(),
+            workers: Arc::default(),
+        }
+    }
+
     pub(super) fn available(&self, folder: String) -> bool {
         self.inspect(&Place {
             chat: None,
@@ -180,7 +195,10 @@ impl Checks {
     }
 
     fn inspect(&self, place: &Place) -> Outcome {
-        let work = self.0.get_or_init(|| workers(Place::check));
+        let work = self.workers.get_or_init(|| {
+            let profile = self.profile.clone();
+            workers(move |place| place.check(&profile))
+        });
         let unavailable = || Issue::new(Refusal::FolderUnavailable, &place.folder);
         let (reply, result) = mpsc::channel();
         work.try_send(Job {

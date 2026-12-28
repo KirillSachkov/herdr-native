@@ -247,6 +247,8 @@ pub(crate) struct SideQuestion {
 
 #[derive(Default)]
 pub struct Desk {
+    /// The profile that owns local scratch threads. Never imported from JSON.
+    pub(crate) profile: Option<String>,
     rows: Vec<Row>,
     index: index::Index,
     pub(crate) consoles: Vec<Row>,
@@ -560,7 +562,17 @@ impl Desk {
             chosen: &self.kept.folder,
             now: now(),
         };
-        source.draw()
+        if self.profile.is_none() {
+            return source.draw();
+        }
+        source.draw_with(|project| {
+            if !self.scratch(&project.path) {
+                return true;
+            }
+            project.name = feed::lang::book::NO_PROJECT.get().into();
+            project.hint = Some(crate::words::name(&project.path).into());
+            project.open
+        })
     }
 
     /// The threads as the keys go through them: those that are drawn, from top
@@ -656,6 +668,9 @@ impl Desk {
         }
         if page == Page::New && self.page != page {
             self.before_new = self.page.chat().map(str::to_owned);
+            if self.scratch(&self.kept.folder) {
+                self.kept.folder.clear();
+            }
         }
         self.kept.visible_console = page.terminal().map(str::to_owned);
         if let Some(key) = page.terminal()
@@ -924,7 +939,10 @@ impl Desk {
 
     /// Until a project is chosen, a new thread goes where the others are.
     fn begin_in(&mut self, project: &str) {
-        if self.kept.folder.is_empty() && !self.projects.hidden.iter().any(|p| p == project) {
+        if self.kept.folder.is_empty()
+            && !self.scratch(project)
+            && !self.projects.hidden.iter().any(|p| p == project)
+        {
             self.kept.folder = project.to_owned();
         }
     }
@@ -966,7 +984,11 @@ impl Desk {
             .linked
             .as_ref()
             .is_some_and(|(path, main)| *path == self.kept.folder && known(main));
-        if !self.kept.folder.is_empty() && !known(&self.kept.folder) && !linked {
+        if !self.kept.folder.is_empty()
+            && !known(&self.kept.folder)
+            && !linked
+            && self.area(&self.kept.folder).is_none()
+        {
             self.kept.folder.clear();
         }
         if self.kept.list.only.as_ref().is_some_and(|p| !known(p)) {
@@ -976,14 +998,16 @@ impl Desk {
 
     /// All that can be chosen for a new thread.
     pub fn projects(&self) -> Vec<Project> {
-        projects(
+        let mut all = projects(
             self.rows
                 .iter()
                 .chain(self.consoles.iter().filter(|r| !r.chat.contains('/'))),
             &self.projects,
             now(),
             Which::default(),
-        )
+        );
+        all.retain(|p| !self.scratch(&p.path));
+        all
     }
 
     /// Puts a project into the list or takes it out; the engine is told of it.
@@ -1020,6 +1044,7 @@ impl Desk {
 
     pub(crate) fn to_prepare(&self, now: Instant) -> Option<Aim> {
         if self.page != Page::New
+            || self.area(&self.kept.folder).is_some()
             || !self
                 .kept
                 .drafts

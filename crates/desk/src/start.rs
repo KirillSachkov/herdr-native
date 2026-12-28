@@ -14,7 +14,7 @@ const LOOK: Duration = Duration::from_millis(1_500);
 
 impl Model {
     fn preparing(&self, now: std::time::Instant) -> Option<crate::desk::Aim> {
-        if self.places.new || self.places.starting() {
+        if self.places.new || self.places.starting() || self.opening_folder {
             return None;
         }
         self.desk.to_prepare(now)

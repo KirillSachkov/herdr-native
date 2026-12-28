@@ -389,8 +389,9 @@ impl Side {
         let on = open.is_none() && kept.only.as_deref() == Some(p.path.as_str());
         let lit = p.open || on || open == Some(true);
         let path = p.path.clone();
-        let remote = path.starts_with("hc://");
-        let pin = (!remote && (hot || p.pinned)).then(|| {
+        let project_actions =
+            !path.starts_with("hc://") && !self.model.read(cx).desk.scratch(&path);
+        let pin = (project_actions && (hot || p.pinned)).then(|| {
             let turn = if p.pinned { Turn::Unpin } else { Turn::Pin };
             let glyph = if p.pinned && hot { "pin-off" } else { "pin" };
             self.small(
@@ -404,7 +405,7 @@ impl Side {
         });
         let path = p.path.clone();
         let tip = format!("{} {}", tr::NEW_THREAD_IN.get(), p.name);
-        let new = (hot && !remote).then(|| {
+        let new = (hot && project_actions).then(|| {
             self.small(
                 format!("new-in-{}", p.path),
                 "plus",
@@ -504,13 +505,13 @@ impl Side {
                             None => list.only = (!on).then(|| path.clone()),
                             Some(open) => list.unfold(&path, !open, one),
                         }
-                        if !remote {
+                        if project_actions {
                             desk.kept.folder = path;
                         }
                     })
                 }));
         let row = self.hover(row, &id, cx);
-        if remote {
+        if !project_actions {
             return row.into_any_element();
         }
         let path = p.path.clone();
@@ -610,6 +611,12 @@ impl Side {
         else {
             return div().into_any_element();
         };
+        if self.model.read(cx).desk.scratch(folder) {
+            return div()
+                .text_color(ink.look.dim)
+                .child(tr::NO_PROJECT.get())
+                .into_any_element();
+        }
         let (look, size) = (ink.look, ink.size);
         let words = branch.clone().unwrap_or_else(|| name(folder).to_owned());
         let kind = match main {
@@ -2007,6 +2014,14 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
         lines.push(pin)
     }
     lines.push(line(tr::RENAME.get(), Do::Rename(menu_of.to_owned())).with("pencil"));
+    if model.desk.engine == crate::Engine::Here
+        && model.desk.scratch(&row.folder)
+        && !model.windows.single()
+    {
+        lines.push(
+            line(tr::MAKE_PROJECT.get(), Do::MakeProject(menu_of.into())).with("folder-plus"),
+        );
+    }
     if crate::can_mark(row) {
         let words = tr::MARK_AS_UNREAD.get();
         lines.push(line(words, Do::Unread(menu_of.to_owned())).with("check"));

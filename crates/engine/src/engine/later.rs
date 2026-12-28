@@ -42,17 +42,20 @@ pub(super) struct Checks {
 
 /// Two bounded readers keep a stalled volume out of the engine loop.
 /// A late result cannot act on a different draft in the same window.
-fn readers(output: mpsc::Sender<In>) -> mpsc::SyncSender<Job> {
+fn readers(output: mpsc::Sender<In>, home: &Home) -> mpsc::SyncSender<Job> {
     let (writer, jobs) = mpsc::sync_channel::<Job>(32);
     let jobs = Arc::new(Mutex::new(jobs));
     for _ in 0..2 {
         let jobs = jobs.clone();
         let output = output.clone();
+        let home = home.clone();
         thread::spawn(move || {
             loop {
                 let job = jobs.lock().expect("draft checks").recv();
                 let Ok(job) = job else { return };
-                let stamps = if Instant::now() < job.by && folders::directory(&job.folder).is_ok() {
+                let stamps = if Instant::now() < job.by
+                    && folders::destination(home.path(), &job.folder).is_ok()
+                {
                     attachments::inspect(&job.files, job.by)
                 } else {
                     None
@@ -127,7 +130,7 @@ impl Engine {
                 };
                 let jobs = checks
                     .jobs
-                    .get_or_insert_with(|| readers(self.to_me.clone()));
+                    .get_or_insert_with(|| readers(self.to_me.clone(), &self.home));
                 if jobs.try_send(job).is_ok() {
                     checks.pending.insert(
                         id.clone(),

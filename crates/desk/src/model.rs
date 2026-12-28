@@ -14,6 +14,7 @@ mod recovery;
 mod replies;
 pub(crate) mod resume;
 pub(crate) mod share;
+mod workspace;
 use crate::desk::*;
 use crate::files::Ask;
 use crate::limits;
@@ -239,6 +240,7 @@ pub struct Model {
     pub(crate) windows: crate::shell::popout::Windows,
     pub(crate) updates: crate::updates::Updates,
     pub(crate) terminal: bool,
+    pub(crate) opening_folder: bool,
     /// Embedded by the host that owns the installed font catalogue.
     pub font_options: Option<gpui::AnyView>,
     acknowledged: ThreadFolders,
@@ -417,6 +419,10 @@ impl Model {
         let first = kept.is_none();
         let kept = kept.and_then(|k| serde_json::from_slice(&k).ok());
         let mut desk = Desk::new(kept.unwrap_or_else(initial));
+        desk.profile = file
+            .as_deref()
+            .and_then(Path::parent)
+            .map(client::place::wire);
         let library = file
             .as_deref()
             .and_then(|f| library::Library::load(f, &mut desk, first));
@@ -427,6 +433,7 @@ impl Model {
             windows: Default::default(),
             updates: Default::default(),
             terminal: false,
+            opening_folder: false,
             font_options: None,
             acknowledged: ThreadFolders::default(),
             revisions: ListRevisions::default(),
@@ -2413,6 +2420,7 @@ impl Model {
     ) -> bool {
         if self.in_snapshot()
             || self.restarting()
+            || self.opening_folder && self.desk.page == Page::New
             || (text.trim().is_empty() && draft.files.is_empty())
         {
             return false;
@@ -2945,6 +2953,8 @@ impl Model {
                 self.choose_project(path, cx);
             }
             Do::AddFolder => self.add_folder(window, cx),
+            Do::Scratch => self.scratch_thread(cx),
+            Do::MakeProject(chat) => self.promote_scratch(&chat, cx),
             Do::PickTerminalFolder => Self::pick_folder(window, cx, |_, path, cx| {
                 cx.emit(Happened::Terminal(crate::Launch::In(path)));
             }),

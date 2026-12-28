@@ -71,6 +71,11 @@ labels! {
     ADD: "Add", "Добавить";
     ADDED: "added", "добавлена";
     ADD_FOLDER: "Add a folder…", "Добавить папку…";
+    NO_PROJECT: "No project", "Без проекта";
+    SCRATCH_ABOUT: "A new private folder. Files stay after closing.", "Новая личная папка. Файлы останутся после закрытия.";
+    SCRATCH_UNAVAILABLE: "Could not create a private folder. Keep the profile outside Git repositories and check its permissions.", "Не удалось создать личную папку. Проверьте права на профиль и убедитесь, что он вне репозитория Git.";
+    PREPARING_FOLDER: "Preparing a folder…", "Подготовка папки…";
+    MAKE_PROJECT: "Turn into a project", "Сделать проектом";
     ADD_PROJECT: "Add a project", "Добавить проект";
     ADD_TO_MY_LIST: "Add to my list", "Добавить в мой список";
     AGENT: "Agent", "Агент";

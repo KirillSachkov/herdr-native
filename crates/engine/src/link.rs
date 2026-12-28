@@ -123,6 +123,8 @@ pub fn find(home: &Home, id: &str, after: u64, tell: impl Fn(Word) + Send + 'sta
 }
 
 fn begin(home: &Home, id: &str, spec: &Spec) -> Result<(Result<(), NoStart>, std::process::Child)> {
+    // A folder selected before a restart can be gone or replaced with a link.
+    client::place::worktree::space::check(home.path(), &spec.folder)?;
     let mut command = Command::new(std::env::current_exe()?);
     client::background(&mut command)
         .args(["host", id])

@@ -1482,7 +1482,13 @@ impl Composer {
             .text_size(px(SMALL))
             .text_color(look.dim);
         if let Some(row) = model.desk.open() {
-            let folder = name(&row.folder).to_owned();
+            let scratch = model.desk.scratch(&row.folder);
+            let folder = if scratch {
+                tr::NO_PROJECT.get()
+            } else {
+                name(&row.folder)
+            }
+            .to_owned();
             return line
                 .debug_selector(|| "agent-place".into())
                 .w_full()
@@ -1498,7 +1504,7 @@ impl Composer {
                         .tooltip(feed::says(tilde(&row.folder)))
                         .child(folder),
                 )
-                .children(row.branch.as_ref().map(|branch| {
+                .children(row.branch.as_ref().filter(|_| !scratch).map(|branch| {
                     let told = branch.clone();
                     div()
                         .id("chat-branch")
@@ -1518,6 +1524,9 @@ impl Composer {
                 .child(self.access(look, cx))
                 .into_any_element();
         }
+        if model.opening_folder {
+            return line.child(tr::PREPARING_FOLDER.get()).into_any_element();
+        }
         if model.places.starting() {
             return line
                 .child(tr::CREATING_WORK_TREE.get().to_owned())
@@ -1526,6 +1535,7 @@ impl Composer {
         let folder = &model.desk.kept.folder;
         let words = match folder.is_empty() {
             true => tr::CHOOSE_PROJECT.get().to_owned(),
+            false if model.desk.scratch(folder) => tr::NO_PROJECT.get().to_owned(),
             false => name(folder).to_owned(),
         };
         let folder_button = pill("folder", &words, look)

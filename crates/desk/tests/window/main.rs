@@ -43,6 +43,7 @@ mod updates;
 #[cfg(unix)]
 mod whole;
 mod work;
+mod workspace;
 mod worktrees;
 
 use client::Word;

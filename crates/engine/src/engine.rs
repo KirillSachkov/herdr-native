@@ -415,7 +415,7 @@ pub fn run(home: Home, limits: Limits) -> Result<()> {
         limits,
         chats: BTreeMap::new(),
         clients: Clients::default(),
-        folders: folders::Checks::default(),
+        folders: folders::Checks::new(&home),
         reviews: reviews::Reviews::default(),
         drafts: later::Checks::default(),
         starters: BTreeMap::new(),

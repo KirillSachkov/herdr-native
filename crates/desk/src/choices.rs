@@ -358,11 +358,24 @@ pub(crate) fn project_lines(model: &Model, words: &str) -> Lines {
         all.push(Line::Say(none.into()));
     }
     let add = Line::pick(tr::ADD_FOLDER.get(), false, Do::AddFolder);
+    let scratch = model.can_start_private().then(|| {
+        Line::pick(
+            tr::NO_PROJECT.get(),
+            desk.scratch(&desk.kept.folder),
+            Do::Scratch,
+        )
+        .with("message-square")
+        .about(tr::SCRATCH_ABOUT.get())
+    });
     let rule = (!all.is_empty()).then_some(Line::Rule);
     let long = projects.len() > 8 || !hidden.is_empty();
     Lines {
         all,
-        foot: rule.into_iter().chain([add.with("folder-plus")]).collect(),
+        foot: rule
+            .into_iter()
+            .chain([add.with("folder-plus")])
+            .chain(scratch)
+            .collect(),
         find: long.then_some(tr::FIND_PROJECT),
     }
 }

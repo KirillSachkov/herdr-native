@@ -69,6 +69,45 @@ fn assert_noisy_turn(rig: &Rig, view: &mut View) {
 }
 
 #[test]
+fn a_replaced_scratch_folder_cannot_receive_another_request() {
+    use ::client::place::worktree::space::Area;
+    use std::{fs, os::unix::fs::symlink};
+    let rig = Rig::new("private-folder", USUAL);
+    let mut view = rig.view();
+    let path = Area::Scratch
+        .create(rig.home().path(), "0123456789abcdef")
+        .unwrap();
+    let new = |id: &str| Request::New {
+        chat: id.into(),
+        agent: "codex".into(),
+        folder: path.clone(),
+        settings: Settings::default(),
+    };
+    assert_eq!(view.ask(new(CHAT)), None);
+    view.watch();
+    view.send("1", "shop", true);
+    let answered = view.answered("shop");
+    assert_eq!(answered.row().folder, path);
+    fs::rename(&path, rig.root.join("retained")).unwrap();
+    symlink(rig.root.join("work"), &path).unwrap();
+    let message = Message {
+        id: "2".into(),
+        text: "stop".into(),
+        ..Message::default()
+    };
+    assert_eq!(
+        view.ask(Request::Send {
+            chat: CHAT.into(),
+            message,
+            now: true
+        }),
+        Some(Refusal::FolderUnavailable)
+    );
+    assert_eq!(view.ask(new("other")), Some(Refusal::FolderUnavailable));
+    assert_eq!(view.now().texts(), ["Done: shop"]);
+}
+
+#[test]
 fn a_view_identifier_cannot_create_a_live_chat() {
     let rig = Rig::new("private-view", USUAL);
     let mut view = rig.view();

@@ -3,6 +3,7 @@
 mod archive;
 mod copy;
 mod disk;
+pub mod space;
 
 use super::wire;
 use crate::Home;

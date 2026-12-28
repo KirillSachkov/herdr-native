@@ -186,6 +186,13 @@ impl Model {
         if self.desk.page != Page::New {
             return;
         }
+        if self.desk.scratch(&self.desk.kept.folder) {
+            self.places = Places {
+                pending: self.places.pending.take(),
+                ..Default::default()
+            };
+            return;
+        }
         let folder = &mut self.desk.kept.folder;
         if let Some((path, main)) = &self.desk.kept.linked
             && path == folder
