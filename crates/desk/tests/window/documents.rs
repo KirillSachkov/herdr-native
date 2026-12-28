@@ -225,6 +225,30 @@ fn an_old_document_on_another_system_still_has_the_open_button(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_document_offers_two_hundred_more_blocks_and_then_its_tail(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    let text = (1..=417)
+        .map(|i| format!("Order {i}.\n\n"))
+        .collect::<String>();
+    let book = serde_json::json!({"cells":[{"cell_type":"markdown","source":text}]});
+    files.write_out("plan.ipynb", &book.to_string());
+    files.link("plan.ipynb");
+    assert!(files.sees("part-1") && !files.sees("part-399"));
+    for (last, next) in [("part-399", "part-401"), ("part-799", "part-801")] {
+        files.wheel_over("paper-body", -100_000.);
+        assert!(
+            files.sees(last) && !files.sees(next) && files.sees("page-more"),
+            "{last}"
+        );
+        files.press("page-more");
+        files.frame(16);
+        assert!(files.sees(last), "the paragraph just read stays put");
+    }
+    files.wheel_over("paper-body", -100_000.);
+    assert!(files.sees("part-833") && !files.sees("page-more"));
+}
+
+#[gpui::test]
 fn a_document_is_a_page_that_is_only_read(cx: &mut TestAppContext) {
     let mut files = Files::open(cx);
     files.put("plan.docx", document("The plan"));

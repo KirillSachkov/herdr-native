@@ -1,14 +1,17 @@
-//! Progressive display for Markdown files. Keep the whole source in the
+//! Progressive display for Markdown files and converted documents. Keep the whole source in the
 //! sheet, so a link near the start can lead straight to its last heading.
 
 use super::*;
 
 const FRAME: usize = 60;
 const STEP: usize = 300;
+const DOCUMENT: usize = 200;
 
 pub(super) struct Portions {
     shown: usize,
     limit: usize,
+    step: usize,
+    frame: usize,
     scheduled: bool,
 }
 
@@ -17,6 +20,18 @@ impl Portions {
         Self {
             shown: FRAME,
             limit: STEP,
+            step: STEP,
+            frame: FRAME,
+            scheduled: false,
+        }
+    }
+
+    pub fn document() -> Self {
+        Self {
+            shown: DOCUMENT,
+            limit: DOCUMENT,
+            step: DOCUMENT,
+            frame: DOCUMENT,
             scheduled: false,
         }
     }
@@ -38,25 +53,22 @@ impl Portions {
     }
 
     fn grow(&mut self) {
-        self.shown = (self.shown + FRAME).min(self.limit);
+        self.shown = (self.shown + self.frame).min(self.limit);
         self.scheduled = false;
     }
 
     pub fn include(&mut self, index: usize) {
-        let until = (index + 1).next_multiple_of(FRAME);
+        let until = (index + 1).next_multiple_of(self.frame);
         self.shown = self.shown.max(until);
-        self.limit = self.limit.max(until.next_multiple_of(STEP));
+        self.limit = self.limit.max(until.next_multiple_of(self.step));
+    }
+
+    pub(super) fn length(&self, total: usize) -> usize {
+        self.blocks(total) + usize::from(self.remaining(total).is_some())
     }
 }
 
 impl Page {
-    pub(super) fn length(&self, total: usize) -> usize {
-        let Some(p) = &self.portions else {
-            return total;
-        };
-        p.blocks(total) + usize::from(p.remaining(total).is_some())
-    }
-
     pub(in crate::view) fn more(
         &self,
         index: usize,
@@ -64,12 +76,12 @@ impl Page {
         look: Look,
         cx: &Context<Feed>,
     ) -> Option<AnyElement> {
-        let p = self.portions.as_ref()?;
+        let p = &self.portions;
         if index != p.shown {
             return None;
         }
         let remaining = p.remaining(total)?;
-        let count = tr::SHOW_MORE_OF.with(&STEP.min(remaining).to_string());
+        let count = tr::SHOW_MORE_OF.with(&p.step.min(remaining).to_string());
         let label = format!("{count} {remaining}");
         let button = div()
             .id("page-more")
@@ -88,7 +100,7 @@ impl Page {
             .child(label)
             .on_click(cx.listener(|feed, _, _, cx| {
                 feed.extend_page(|p| {
-                    p.limit += STEP;
+                    p.limit += p.step;
                     p.grow();
                 });
                 cx.notify();
@@ -108,11 +120,11 @@ impl Feed {
     pub(super) fn extend_page(&mut self, change: impl FnOnce(&mut Portions)) {
         let Some(page) = &mut self.page else { return };
         let total = self.rows.len();
-        let before = page.length(total);
-        let Some(p) = &mut page.portions else { return };
+        let p = &mut page.portions;
+        let before = p.length(total);
         let from = p.blocks(total);
         change(p);
-        let after = page.length(total);
+        let after = p.length(total);
         if before != from || after != from {
             // The former continuation button is now a paragraph.
             if before != from {
@@ -123,7 +135,7 @@ impl Feed {
     }
 
     pub(in crate::view) fn continue_page(&mut self, window: &mut Window, cx: &Context<Self>) {
-        if let Some(p) = self.page.as_mut().and_then(|page| page.portions.as_mut())
+        if let Some(p) = self.page.as_mut().map(|page| &mut page.portions)
             && p.next(self.rows.len())
         {
             cx.on_next_frame(window, |feed, _, cx| {

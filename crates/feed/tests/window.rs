@@ -2503,6 +2503,13 @@ fn the_next_frame_admits_sixty_blocks_only_for_a_markdown_file(cx: &mut TestAppC
         cx.notify();
     });
     scene.rest();
+    assert_eq!(size(&scene), 201);
+    turn(&mut scene);
+    assert_eq!(size(&scene), 201);
+    scene
+        .feed
+        .update(&mut scene.cx, |f, cx| f.turn_to_line(1281, cx));
+    scene.rest();
     assert_eq!(size(&scene), 641);
-    assert!(!scene.sees("page-more"));
+    assert!(scene.sees("part-1281") && !scene.sees("page-more"));
 }

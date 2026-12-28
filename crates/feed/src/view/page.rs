@@ -32,7 +32,7 @@ pub type Under = Rc<dyn Fn(Range<u32>, &mut Window, &mut App) -> Vec<AnyElement>
 
 pub(super) struct Page {
     sheet: Sheet,
-    portions: Option<Portions>,
+    portions: Portions,
     anchor: Option<gpui_base::TextSelectionEndpoint>,
     pub(super) retained: Option<Range<usize>>,
     marks: Vec<Range<usize>>,
@@ -44,14 +44,7 @@ pub(super) struct Page {
 }
 
 impl Page {
-    pub(super) fn markdown(&self) -> bool {
-        self.portions.is_some()
-    }
-
     pub(super) fn keep_rows(&mut self, list: &ListState, window: &mut Window, cx: &mut App) {
-        if self.portions.is_none() {
-            return;
-        }
         let active = gpui_base::TextSelection::snapshot(window, cx);
         // A release can be painted before the paragraph reports its
         // selection. Keep the anchor through that frame even off screen.
@@ -81,7 +74,7 @@ impl Page {
     }
 
     fn selecting(&self) -> bool {
-        self.portions.is_some() && !self.picked.is_empty()
+        !self.picked.is_empty()
     }
 }
 
@@ -89,28 +82,26 @@ impl Feed {
     /// `folder`: of the file; `root`: its project. `at`: another number for
     /// another version, so that its pictures are read again.
     pub fn page(sheet: Sheet, folders: (&str, &str), at: Time, cx: &mut Context<Self>) -> Self {
-        Self::sheet(sheet, folders, at, Some(Portions::first()), cx)
+        Self::sheet(sheet, folders, at, Portions::first(), cx)
     }
 
-    /// Converted documents keep their continuous list.
+    /// Converted documents show the next two hundred blocks on a press.
     pub fn document(sheet: Sheet, folders: (&str, &str), at: Time, cx: &mut Context<Self>) -> Self {
-        Self::sheet(sheet, folders, at, None, cx)
+        Self::sheet(sheet, folders, at, Portions::document(), cx)
     }
 
     fn sheet(
         mut sheet: Sheet,
         (folder, root): (&str, &str),
         at: Time,
-        portions: Option<Portions>,
+        portions: Portions,
         cx: &mut Context<Self>,
     ) -> Self {
         let rows = Rows::page(std::mem::take(&mut sheet.words), at);
         // Keep a first estimate even beyond the measured edge. A long
         // wheel stroke can then reach a paragraph in the next screen
         // while the list still prepares its margin in small portions.
-        let count = portions
-            .as_ref()
-            .map_or(rows.len(), |p| p.blocks(rows.len()));
+        let count = portions.length(rows.len());
         let list = ListState::new(count, ListAlignment::Top, px(0.))
             .with_paged_overdraw(1.5, RESERVE, PORTION, PREPARE)
             .with_estimated_height(px(TEXT * 1.6));
@@ -138,10 +129,7 @@ impl Feed {
         let old = std::mem::replace(&mut self.rows, rows);
         // Compare only admitted blocks. The last row may be a button.
         fn told<'a>(page: &Page, rows: &'a Rows) -> Vec<Option<&'a str>> {
-            let blocks = page
-                .portions
-                .as_ref()
-                .map_or(rows.len(), |p| p.blocks(rows.len()));
+            let blocks = page.portions.blocks(rows.len());
             let Some(words) = rows.words(0) else {
                 return vec![];
             };
@@ -151,7 +139,7 @@ impl Feed {
                 .take(blocks)
                 .map(|&piece| Some(words.text(piece)))
                 .collect();
-            shown.resize(page.length(rows.len()), None);
+            shown.resize(page.portions.length(rows.len()), None);
             shown
         }
         let Some(page) = &self.page else { return };
@@ -258,11 +246,7 @@ impl Feed {
         let Some(page) = &self.page else { return view };
         // The file follows chat text in window reading order. Its source
         // offsets stay ordered when invisible paragraphs reuse their paint.
-        let view = if page.markdown() {
-            view.selection_order((1 << 63) | from as u64)
-        } else {
-            view
-        };
+        let view = view.selection_order((1 << 63) | from as u64);
         let color = Look::of(cx).works.opacity(0.18);
         let len = source.as_ref().map_or(text.len(), |s| s.len);
         let marks = page.marks.iter().filter_map(|m| {

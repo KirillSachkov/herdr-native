@@ -350,3 +350,30 @@ fn a_linked_thumbnail_in_chat_opens_the_link_only_on_a_primary_press(cx: &mut Te
     files.press("shot-0");
     assert!(files.sees("large-picture"));
 }
+
+#[gpui::test]
+fn a_notebook_page_opens_a_picture_and_follows_a_link_beyond_its_portion(cx: &mut TestAppContext) {
+    let mut files = Files::open(cx);
+    thumbnail(&mut files);
+    let mut source = String::from("![Shop](tea.png)\n\n[Go to the totals](#totals)\n\n");
+    source.push_str(&"A row.\n\n".repeat(215));
+    source.push_str("## Totals\n\n[Open the cart](cart.rs)");
+    let book = serde_json::json!({"cells":[{"cell_type":"markdown","source":source}]});
+    files.write_out("src/sales.ipynb", &book.to_string());
+    files.link("src/sales.ipynb");
+    files.press("shot-0");
+    assert!(files.sees("large-picture"));
+    files.keys("escape");
+    let follow = |files: &mut Files, part| {
+        let start = files.cx.debug_bounds(part).expect(part);
+        files.cx.simulate_click(
+            start.origin + gpui::point(px(82.), px(14.)),
+            Modifiers::default(),
+        );
+        files.cx.run_until_parked();
+    };
+    follow(&mut files, "part-3");
+    assert!(files.sees("part-435") && !files.sees("page-more"));
+    follow(&mut files, "part-437");
+    assert!(!files.sees("part-435") && files.sees("paper-comment"));
+}

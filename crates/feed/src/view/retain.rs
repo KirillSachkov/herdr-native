@@ -76,9 +76,6 @@ impl Feed {
             .page
             .as_ref()
             .is_some_and(|page| page.retained.is_some());
-        if self.page.as_ref().is_some_and(|page| !page.markdown()) {
-            return;
-        }
         let views = &mut self.views;
         let style = (look, self.fonts, lang::is_russian());
         let same = views.style.replace(style) == Some(style);
@@ -125,7 +122,7 @@ impl Feed {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.page.as_ref().is_some_and(|page| !page.markdown()) || index >= self.rows.len() {
+        if index >= self.rows.len() {
             let row = self.row(index, window, cx);
             self.look_for_places(cx);
             return row;

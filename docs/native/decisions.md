@@ -68,7 +68,7 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
   - The keyboard goes to the message field when a file is closed: the tree itself never has it, so what is typed over it is for the agent.
   - The lines a link leads to stay selected while the keyboard is anywhere in the panel, also in the field of a comment.
 - **Documents** (26.12.2026):
-  - Word, PowerPoint and notebooks are read in Rust and drawn as a page of the app, as in herdr-kit: their words, tables and pictures, not their look on paper. A long one is not cut into portions of 200 blocks with a button: only what is on the screen is laid out, so all of it is there at once (`FI-90`).
+  - Word, PowerPoint and notebooks are read in Rust and drawn as a page of words, tables and pictures. Updated 28.12.2026 after the owner asked for the same controls as Kit. Offer 200 more blocks on a press. The virtual list still measures only the screen and its margin. A link can reveal a later heading immediately (`FI-90`).
   - `.doc`, `.rtf` and `.odt` go through `textutil` of macOS, which loses tables and lists on the way; herdr-kit has the same.
   - A database is opened by the SQLite inside the app, never for writing, and what takes longer than 10 s is not counted.
   - A table of a file that is edited shows the text as it is typed. Sizes in an archive are sorted by bytes.
