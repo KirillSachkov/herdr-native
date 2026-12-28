@@ -1,5 +1,6 @@
 //! Commands between threads. A single engine turn resolves the target, checks
 //! the relationship and changes it. Replies wait for the journal commit.
+mod delegated;
 use super::{Engine, brief, history};
 use crate::{chat::Chat, past, programs};
 use agents::Agent;
@@ -803,6 +804,14 @@ impl Engine {
             }
             Kit::Send { text, .. } => {
                 ensure!(!text.trim().is_empty(), "The message is empty");
+                if child && let Some(parent) = caller.and_then(|id| self.chats.get(id)) {
+                    // A person may have edited either chat since the original
+                    // assignment. A follow-up cannot delegate broader rights.
+                    ensure!(
+                        c.kept.settings.allows() <= parent.kept.settings.allows(),
+                        "The child now has broader access. Match its access to the parent first."
+                    );
+                }
                 let text = match caller.and_then(|id| self.chats.get(id)) {
                     Some(from) if child => wrap(
                         &from.row(),
@@ -918,6 +927,21 @@ impl Engine {
         let same = source
             .filter(|c| c.agent() == agent)
             .map(|c| &c.kept.settings);
+        let access = source
+            .map(|c| {
+                let mut ceiling = c.kept.settings.allows();
+                if let Some(parent) = c
+                    .kept
+                    .family
+                    .parent
+                    .as_ref()
+                    .and_then(|id| self.chats.get(id))
+                {
+                    ceiling = ceiling.min(parent.kept.settings.allows());
+                }
+                delegated::inherited(agent, ceiling)
+            })
+            .transpose()?;
         let settings = if let Some(settings) = &new.settings {
             ensure!(
                 caller.is_none() && self.clients.get(client).is_some_and(|c| c.known),
@@ -948,7 +972,7 @@ impl Engine {
                     .clone()
                     .filter(|e| model.is_some_and(|m| m.efforts.contains(e))),
                 speed: pick.speed.clone(),
-                access: source.map(|c| c.kept.settings.allows()),
+                access,
                 ..Default::default()
             }
         } else {
@@ -961,7 +985,7 @@ impl Engine {
                     same.filter(|_| new.model.is_none())
                         .and_then(|s| s.effort.clone())
                 }),
-                access: source.map(|c| c.kept.settings.allows()),
+                access,
                 ..Default::default()
             }
         };

@@ -1,6 +1,7 @@
 //! An ordinary invocation of the private kit on an isolated engine.
 mod compatibility;
 mod continuation;
+mod delegation;
 mod delivery;
 
 use super::*;

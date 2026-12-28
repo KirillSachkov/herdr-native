@@ -80,6 +80,8 @@ On Windows Server the installer, Cyrillic paths with spaces, import, native Powe
 
 The inbox, queue explanations and two visible conversations passed the window checks in both themes. The Kit 0.23 feed passed both themes through 5,000 turns. Child notifications now group by parent, with a separate link and error state per child. The window can now review interrupted turns before continuing, quote a selection, return a completed side answer or append the original prompt with Alt+Enter. The shortcut searches this chat. A separate palette action finds the latest 60 matching prompts across open and closed local chats. Only a click or Enter fetches the full words for the draft, without attachments.
 
+A delegated task takes the most capable supported access level within the caller’s limit. A Plan assignment to an agent with no read-only mode is refused. Repeating an assignment checks both conversations again.
+
 The composer inserts references to files, open threads and review comments at the cursor. An explicit button quotes only the selection in the side terminal. The text remains editable and a long selection becomes an attachment. A reference cannot silently send an unchecked review comment.
 
 Put a draft aside and bring it back or swap it with a new one. The recipient, folder, thread, files, references and selection survive a restart. Choose Enter or Command/Ctrl+Enter in Settings. Suggestions, steering a running turn and plain line breaks stay distinct.
