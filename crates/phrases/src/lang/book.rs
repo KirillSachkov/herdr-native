@@ -74,6 +74,18 @@ labels! {
     ADD_PROJECT: "Add a project", "Добавить проект";
     ADD_TO_MY_LIST: "Add to my list", "Добавить в мой список";
     AGENT: "Agent", "Агент";
+    ARCHIVE_PERSON: "Person", "Пользователь";
+    IMPORTED_THREAD: "Imported conversation", "Импортированная беседа";
+    EXPORT_THREAD: "Export conversation…", "Экспортировать беседу…";
+    IMPORT_THREAD: "Import conversation…", "Импортировать беседу…";
+    PICK_ARCHIVE_FILE: "Choose file…", "Выбрать файл…";
+    EXPORT_WORDS: "The title and message text may contain secrets. Check them before sharing. Only messages and dates go into the .jsonl.gz file. Attachments, tools and account details are excluded.", "В заголовке и сообщениях могут быть секреты. Проверьте текст перед отправкой файла другим людям. В файл .jsonl.gz попадут только переписка и даты. Вложения, действия инструментов и данные аккаунта не переносятся.";
+    IMPORT_WORDS: "Save a private copy for reading and search. Links are inert. No agent will run. Choose one .jsonl.gz conversation up to 8 MB when unpacked.", "Сохранится приватная копия для чтения и поиска. Ссылки не откроются, агент не запустится. Выберите один файл .jsonl.gz до 8 МБ после распаковки.";
+    IMPORT_FAILED: "Couldn’t open this file. Check its format, size and permissions.", "Не удалось открыть файл. Проверьте формат, размер и права доступа.";
+    EXPORT_FAILED: "Couldn’t export the conversation. Check that the thread is idle, fits in 8 MB and the file name is unused.", "Не удалось экспортировать беседу. Проверьте, что тред свободен, объём до 8 МБ, а имя файла не занято.";
+    ARCHIVE_CONFLICT: "This conversation conflicts with another or all 64 import slots are full.", "Найдена другая беседа с этим идентификатором или уже импортированы 64 беседы.";
+    ARCHIVE_WRITTEN: "Conversation exported", "Беседа экспортирована";
+    ALREADY_IMPORTED: "Already imported. Showing the saved copy.", "Беседа уже импортирована. Открыта сохранённая копия.";
     AGENT_AND_MODEL: "Agent and model", "Агент и модель";
     AGENT_CANNOT_COMPACT: "This agent cannot compact the conversation", "Этот агент не поддерживает сжатие контекста";
     AGENT_CHOOSES_MODEL_ITSELF: "The agent chooses the model itself", "Модель выбирает сам агент";

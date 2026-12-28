@@ -20,6 +20,14 @@ pub struct Blocks {
 }
 
 impl Blocks {
+    /// Opaque text from an imported conversation. Never parse markup.
+    pub(crate) fn plain(text: String) -> Self {
+        Self {
+            text,
+            ..Self::default()
+        }
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }

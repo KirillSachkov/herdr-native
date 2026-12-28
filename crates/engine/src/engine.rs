@@ -1614,6 +1614,15 @@ impl Engine {
             return Ok(Some(Refusal::Unknown));
         }
         let id = match &request {
+            // These names belong to private, read-only window archives.
+            Request::New { chat, .. }
+            | Request::Ahead { chat, .. }
+            | Request::Copy { chat, .. }
+            | Request::Open { chat, .. }
+                if talk::snapshot::is_view(chat) =>
+            {
+                return Ok(Some(Refusal::Exists));
+            }
             Request::PhoneDo { .. } => unreachable!(),
             Request::PhoneTheme { palette } => {
                 self.phone.theme(*palette);

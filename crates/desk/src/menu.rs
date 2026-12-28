@@ -70,6 +70,7 @@ pub enum Do {
     Rename(String),
     Arrange(Box<Arrange>),
     ThreadWindow(String),
+    ExportThread(String),
     Ports(String),
     Beside(String, String),
     Transfer(String),
@@ -931,6 +932,7 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                                         }
                                         Do::Beside(..) => Some("open-beside".into()),
                                         Do::ThreadWindow(_) => Some("open-thread-window".into()),
+                                        Do::ExportThread(_) => Some("export-thread".into()),
                                         Do::Arrange(action)
                                             if matches!(action.as_ref(), Arrange::Pick(_)) =>
                                         {

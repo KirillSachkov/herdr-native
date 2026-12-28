@@ -303,6 +303,14 @@ impl Render for Storage {
             ));
         }
         body.child(
+            action("storage-import-thread", tr::IMPORT_THREAD.get()).on_click(cx.listener(
+                |this, _, w, cx| {
+                    over::close(&this.model, w, cx);
+                    this.model.update(cx, |m, cx| m.import_thread(w, cx));
+                },
+            )),
+        )
+        .child(
             action("storage-reload", tr::STORAGE_REFRESH.get()).on_click(cx.listener(
                 |this, _, w, cx| {
                     this.controls.focus("storage-close", w, cx);

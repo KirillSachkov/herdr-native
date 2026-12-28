@@ -331,6 +331,12 @@ For a local `/clear` or Codex `/new`, the window sends the observed turn, sessio
 
 When Claude announces a different session after /clear, the journal cuts the feed and drops its aliases, previous agent settings, saved transition and retelling. The same row keeps its pin, queued messages and their selected agents. Earlier session ids stay in a separate list to let the history reader include their SDK records. They no longer route a message to this row.
 
+## Portable conversations
+
+Like [bb](https://github.com/get-bb/bb/blob/12ebafd436d09bcdb1e5c3643d3ae234ddcde06a/packages/templates/src/templates/bb-guide-thread-lifecycle.md#L130-L147), a person can move a conversation between installations. Native has its own file format. Pick an unused `.jsonl.gz` path. A single gzip member holds a UTF-8 JSON Lines header (`herdr-thread-v1`, title and count) and one speaker, time and text per message. The export excludes attachments, commands, reasoning, credentials from settings and session identifiers. The words themselves and the title can still disclose private information. The file is compressed and unencrypted.
+
+A separate history ticket reads up to 200 events per page, 100,000 source events and 60 seconds. A disconnect cancels export. Both the compressed stream and the JSON Lines must fit in 8 MiB each. A copy has at most 20,000 messages of up to 128 KiB and 4,096 lines apiece. Extra fields, control or direction overrides, trailing data and non-regular files are rejected. The window stores up to 64 verified copies in its private `thread-views` directory. Only the title and time go into its index. The content ID covers speaker, time and words. Opening a copy checks them again. A repeated import opens the saved copy. Text stays plain with no file actions, remote loads or live session. The engine reserves these IDs against new, prepared, resumed and copied chats. A standalone import leaves ordinary history search available.
+
 ## Handoff and history search
 
 For a requested brief, the next instruction must be blank. A terminal session with a known ID can hand off its recorded context directly. Only the original chat agent can prepare a brief. When that agent has failed, the engine starts the replacement with the reason and up to 16,000 Unicode characters from the visible conversation. It reads a growing suffix to avoid formatting the whole journal for a short excerpt. An accepted successor names the source row. Following it requires the original thread to remain on screen.

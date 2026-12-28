@@ -145,6 +145,64 @@ impl Real {
     }
 }
 
+#[gpui::test]
+fn a_portable_copy_does_not_replace_or_resume_the_running_session(cx: &mut TestAppContext) {
+    let rig = Rig::new("thread-export", USUAL);
+    let mut observer = rig.view();
+    observer.begin(&rig, "codex");
+    let mut reader = open(cx, &rig);
+    reader.post("stock");
+    reader.done("codex", "stock");
+    let agent = rig.agent();
+    let source = reader.current();
+    let path = rig.root.join("shop.jsonl.gz");
+    reader.scene.press_right("row-c1");
+    reader.scene.press("export-thread");
+    reader.scene.cx.simulate_prompt_answer("Choose file…");
+    reader.scene.cx.run_until_parked();
+    reader
+        .scene
+        .cx
+        .simulate_new_path_selection(|_| Some(path.clone()));
+    reader.till("export", |_, _| path.is_file());
+    reader.scene.press("preferences");
+    reader.scene.press("settings-storage");
+    reader.scene.press("storage-import-thread");
+    reader.scene.cx.simulate_prompt_answer("Choose file…");
+    reader.scene.cx.run_until_parked();
+    reader
+        .scene
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    reader.till("copy", |m, text| {
+        m.desk.open().is_some_and(|r| {
+            snapshot::is_view(&r.chat) && r.session.is_none() && r.folder.is_empty()
+        }) && text == "Done: stock"
+    });
+    reader.scene.keys("cmd-f");
+    reader.scene.write("stock");
+    reader.scene.frame(230);
+    assert_eq!(
+        reader
+            .scene
+            .model(|m| m.seeks.as_ref().and_then(|s| s.places.clone())),
+        Some(vec![0, 1])
+    );
+    reader.scene.keys("escape");
+    reader.scene.press("row-c1");
+    reader.done("codex", "stock");
+    assert_eq!(reader.current().session, source.session);
+    assert_eq!(rig.agent(), agent);
+    assert_eq!(observer.answered("stock").texts(), ["Done: stock"]);
+    assert!(
+        observer
+            .now()
+            .rows
+            .iter()
+            .all(|r| !snapshot::is_view(&r.chat))
+    );
+}
+
 /// The window closes, and the engine crashes, in the middle of an answer; each
 /// comes back to it, and the answer is whole and said once.
 fn an_answer_outlives_the_window_and_the_engine(cx: &mut TestAppContext, agent: &'static str) {

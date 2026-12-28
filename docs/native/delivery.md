@@ -98,6 +98,8 @@ A child can now [return a checked object](architecture.md#an-assignment-with-a-s
 
 The composer inserts references to files, open threads and review comments at the cursor. An explicit button quotes only the selection in the side terminal. The text remains editable and a long selection becomes an attachment. A reference cannot silently send an unchecked review comment.
 
+Right-click an idle chat to export the conversation. Use Storage in Settings to [import a copy](architecture.md#portable-conversations) for reading and search. The source and a running agent stay independent. The text may contain secrets. Review it before sharing.
+
 Put a draft aside and bring it back or swap it with a new one. The recipient, folder, thread, files, references and selection survive a restart. Choose Enter or Command/Ctrl+Enter in Settings. Suggestions, steering a running turn and plain line breaks stay distinct.
 
 A picture in the draft can take arrows and boxes. Accepting the separate PNG keeps the original file unchanged. The system can also offer one window for a screenshot. Windows requires a manual paste. The [capture checks](architecture.md#annotating-a-picture) used a substitute for the system picker.

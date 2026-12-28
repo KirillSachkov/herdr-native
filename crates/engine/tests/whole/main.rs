@@ -67,6 +67,44 @@ fn assert_noisy_turn(rig: &Rig, view: &mut View) {
     assert_eq!(rig.agent(), pid);
 }
 
+#[test]
+fn a_view_identifier_cannot_create_a_live_chat() {
+    let rig = Rig::new("private-view", USUAL);
+    let mut view = rig.view();
+    let chat = format!("{}{:032x}", snapshot::PREFIX, 1);
+    let folder = rig.root.join("work").to_string_lossy().into_owned();
+    for request in [
+        Request::New {
+            chat: chat.clone(),
+            agent: "codex".into(),
+            folder: folder.clone(),
+            settings: Default::default(),
+        },
+        Request::Ahead {
+            chat: chat.clone(),
+            agent: "codex".into(),
+            folder: folder.clone(),
+            settings: Default::default(),
+        },
+        Request::Open {
+            chat: chat.clone(),
+            agent: "codex".into(),
+            session: "shop".into(),
+            folder,
+            title: "Shop".into(),
+            terminal_opened: None,
+        },
+        Request::Copy {
+            chat: chat.clone(),
+            of: "other".into(),
+            before: None,
+        },
+    ] {
+        assert_eq!(view.ask(request), Some(Refusal::Exists));
+    }
+    assert!(view.now().rows.iter().all(|r| r.chat != chat));
+}
+
 with_each! {
     a_retry_is_reported_then_the_same_agent_finishes_once(rig, view, USUAL) {
         view.send("1", "retry when ready", true);

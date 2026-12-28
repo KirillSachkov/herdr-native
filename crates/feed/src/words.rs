@@ -72,6 +72,35 @@ struct Cut {
 }
 
 impl Words {
+    /// Bound a plain row without invoking a Markdown, table or diagram parser.
+    pub(crate) fn plain(text: String) -> Self {
+        let mut pieces = Vec::new();
+        let mut start = 0;
+        while start < text.len() {
+            let limit = text.floor_char_boundary((start + 4096).min(text.len()));
+            let section = &text[start..limit];
+            let end = if let Some((line, _)) = section.match_indices('\n').nth(63) {
+                start + line + 1
+            } else if limit < text.len() {
+                section.rfind('\n').map_or(limit, |at| start + at + 1)
+            } else {
+                limit
+            };
+            pieces.push(Piece {
+                from: start as u32,
+                to: end as u32,
+                code: None,
+                of: None,
+            });
+            start = end;
+        }
+        Self {
+            pieces,
+            blocks: Blocks::plain(text),
+            ..Self::default()
+        }
+    }
+
     pub fn new(text: &str) -> Self {
         let mut words = Self::default();
         words.push(text);

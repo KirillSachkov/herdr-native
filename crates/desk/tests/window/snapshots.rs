@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+mod portable;
 
 fn id(i: usize) -> String {
     format!("{}{:032x}", snapshot::PREFIX, i)
@@ -129,7 +130,7 @@ fn a_snapshot_has_no_send_or_resume_target(cx: &mut TestAppContext) {
     assert!(commands.take().is_empty());
     assert!(!scene.sees("agent-terminal"));
     scene.press_right("row-kit-view-00000000000000000000000000000001");
-    assert!(scene.sees("line-2") && !scene.sees("line-3"));
+    assert!(scene.sees("line-2") && scene.sees("export-thread") && !scene.sees("line-4"));
     scene.press("line-0");
     assert!(scene.desk(|d| d.row(&id(1)).unwrap().pinned > 0));
     scene.press_right("row-kit-view-00000000000000000000000000000001");

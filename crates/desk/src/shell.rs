@@ -1177,7 +1177,11 @@ impl Shell {
                 if let Some((at, count)) = model.snapshot().filter(|_| model.in_snapshot()) {
                     let badge = format!(
                         "{} · {} · {}",
-                        tr::KIT_SNAPSHOT.get(),
+                        if model.reading_import() {
+                            tr::IMPORTED_THREAD.get()
+                        } else {
+                            tr::KIT_SNAPSHOT.get()
+                        },
                         feed::clock(at),
                         tr::READ_ONLY.get()
                     );

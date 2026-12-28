@@ -1,6 +1,7 @@
 //! Draws a conversation. Each kind of row has its file here.
 
 mod answers;
+mod archive;
 mod arrival;
 mod bits;
 mod history;
@@ -611,6 +612,7 @@ impl Feed {
         let row = self.rows.get(index);
         let item = self.rows.item(row.place);
         let part = match (row.part, item) {
+            (_, Some(item)) if self.rows.archive => self.archived(index, item, row, look, cx),
             (Part::Working, _) => self.working(row, look),
             (_, None) => div().into_any_element(),
             (Part::Message { whole }, Some(item)) => self.message(index, item, whole, cx),

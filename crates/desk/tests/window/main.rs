@@ -40,6 +40,7 @@ mod snapshots;
 mod storage;
 mod tools;
 mod updates;
+#[cfg(unix)]
 mod whole;
 mod work;
 mod worktrees;

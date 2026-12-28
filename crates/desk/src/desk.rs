@@ -146,6 +146,9 @@ pub struct Kept {
     /// Local opening and pin times for Kit conversations. Zero hides or unpins one.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub views: BTreeMap<String, (Time, Time)>,
+    /// Only the list label and date. The text is a private file read on demand.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) imported: BTreeMap<String, crate::model::library::Stored>,
     /// Of the next new thread.
     pub agent: String,
     /// Absent follows the system locale.

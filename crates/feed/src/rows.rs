@@ -143,6 +143,8 @@ struct Turn {
 /// change the list has to hear.
 #[derive(Default)]
 pub struct Rows {
+    /// Plain text from a portable file has no live links or actions.
+    pub(crate) archive: bool,
     /// The place of the first item here: earlier ones are asked for as the person scrolls.
     start: usize,
     /// The record also has an uncounted prefix on disk.
@@ -158,6 +160,32 @@ pub struct Rows {
 }
 
 impl Rows {
+    /// Receives only imported messages, with no executable parts.
+    pub fn archive(items: Vec<Item>) -> Self {
+        let items = items
+            .into_iter()
+            .filter_map(|mut item| {
+                let words = match &mut item.body {
+                    Body::User(said) if said.files.is_empty() => None,
+                    Body::Text { text } => Some(Words::plain(std::mem::take(text))),
+                    _ => return None,
+                };
+                Some(Held {
+                    item,
+                    words,
+                    version: 0,
+                })
+            })
+            .collect();
+        let mut rows = Self {
+            items,
+            archive: true,
+            ..Self::default()
+        };
+        rows.lay(0);
+        rows
+    }
+
     pub fn new(start: usize, items: Vec<Item>, head: &Head) -> Self {
         Self::default().section(start, items, head)
     }

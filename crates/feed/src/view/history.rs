@@ -23,6 +23,13 @@ pub(super) fn request(cursor: Cursor, limit: usize) -> Read {
     }
 }
 
+impl Feed {
+    /// A one-off export must not consume a page meant for a visible feed.
+    pub fn history_request(cursor: Cursor) -> Read {
+        request(cursor, PAGE)
+    }
+}
+
 /// Why the last reply is still behind the previous conversation.
 #[derive(Clone, PartialEq)]
 pub enum FillingFor {

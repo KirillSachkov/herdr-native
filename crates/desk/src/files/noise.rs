@@ -194,6 +194,7 @@ impl Render for Noise {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]

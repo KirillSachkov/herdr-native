@@ -1983,12 +1983,24 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
     } else {
         "pin"
     });
+    let export = model.can_export(row).then(|| {
+        line(
+            tr::EXPORT_THREAD.get(),
+            Do::ExportThread(menu_of.to_owned()),
+        )
+        .with("download")
+    });
     if talk::snapshot::is_view(menu_of) {
-        return vec![
+        let mut lines = vec![
             pin,
             line(tr::COPY_PATH.get(), Do::Clipboard(row.folder.clone())).with("copy"),
             line(tr::CLOSE.get(), Do::Close(menu_of.to_owned())).with("x"),
         ];
+        if model.desk.kept.imported.contains_key(menu_of) {
+            lines.remove(1);
+        }
+        lines.extend(export);
+        return lines;
     }
     let mut lines = Vec::new();
     if crate::can_pin(row) {
@@ -2049,6 +2061,7 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
     }
     lines.extend(sections::for_thread(model, row));
     lines.extend(model.window_choice(menu_of));
+    lines.extend(export);
     if idle {
         lines.push(menu::Line::Rule);
         let close = line(tr::CLOSE.get(), Do::Close(menu_of.to_owned()));

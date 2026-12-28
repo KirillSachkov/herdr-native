@@ -8,7 +8,7 @@ mod edits;
 mod insertion;
 use edits::Edit;
 pub use insertion::DraftTarget;
-mod library;
+pub(crate) mod library;
 mod queue;
 mod recovery;
 mod replies;
@@ -249,6 +249,8 @@ pub struct Model {
     pub desk: Desk,
     sessions: consoles::Sessions,
     library: Option<library::Library>,
+    exporting: Option<Box<library::Export>>,
+    importing: bool,
     ask: Box<dyn Fn(Request) -> u64>,
     /// The last looked at is at the end.
     open: Vec<Open>,
@@ -432,6 +434,8 @@ impl Model {
             desk,
             sessions: Default::default(),
             library,
+            exporting: None,
+            importing: false,
             ask: Box::new(ask),
             open: vec![],
             coming: vec![],
@@ -681,6 +685,7 @@ impl Model {
                     self.look_beside(cx);
                 }
                 Word::Away(why) => {
+                    self.cancel_export(cx);
                     self.closing = None;
                     self.work = Default::default();
                     self.desk.engine = Engine::Away(why);
@@ -712,6 +717,18 @@ impl Model {
 
     fn news(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
+            News::Reply { to, error: Some(_) }
+                if self.exporting.as_ref().is_some_and(|out| out.rejected(to)) =>
+            {
+                self.cancel_export(cx);
+            }
+            News::Chat { ref chat, .. }
+            | News::Update { ref chat, .. }
+            | News::Older { ref chat, .. }
+            | News::History { ref chat, .. }
+            | News::Counted { ref chat, .. }
+            | News::Outline { ref chat, .. }
+                if snapshot::is_view(chat) => {}
             News::Maintenance(_) => {}
             News::Language { choice } => {
                 let lang = (choice != Language::Auto).then(|| choice.code());
@@ -749,6 +766,8 @@ impl Model {
                 if !self.revisions.accept(revision, &mut rows, &mut gone) {
                     return;
                 }
+                rows.retain(|row| !snapshot::is_view(&row.chat));
+                gone.retain(|chat| !snapshot::is_view(chat));
                 if !gone.is_empty() {
                     self.asked.retain(
                         |_, a| !matches!(a,Asked::Close{row,..} if gone.contains(&row.chat)),
@@ -871,6 +890,13 @@ impl Model {
                 }
             }
             News::History { chat, ticket, page } => {
+                if self
+                    .exporting
+                    .as_ref()
+                    .is_some_and(|out| out.matches(&chat, ticket))
+                {
+                    return self.export_page(page, cx);
+                }
                 if let Some((_, read)) = self.take_recall(&chat, ticket) {
                     let item = page.as_ref().and_then(|p| p.items.first());
                     self.prompt_text(&chat, &read, item, cx);
@@ -2923,6 +2949,7 @@ impl Model {
             Do::Transfer(chat) => crate::transfer::open(cx.entity(), chat, window, cx),
             Do::Rename(chat) => self.rename(chat, window, cx),
             Do::ThreadWindow(chat) => self.thread_window(chat, window, cx),
+            Do::ExportThread(chat) => self.export_thread(chat, window, cx),
             Do::Arrange(edit) => self.arrange(*edit, window, cx),
             Do::Ports(chat) => crate::ports::open(cx.entity(), chat, window, cx),
             Do::Beside(current, next) => {
