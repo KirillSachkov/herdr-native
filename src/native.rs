@@ -443,6 +443,7 @@ impl desk::Host for Panels {
                         | desk::Launch::Remote { .. }
                         | desk::Launch::Shell
                         | desk::Launch::Worktree { .. }
+                        | desk::Launch::Command { .. }
                 ) {
                     return launch.update(cx, |p, cx| p.main_shell(command, window, cx));
                 }
@@ -1513,6 +1514,140 @@ mod tests {
         }
         assert!(model.read_with(cx, |m, _| m.desk.kept.consoles.is_empty()));
         assert!(cx.debug_bounds("main-terminal").is_none());
+    }
+
+    #[gpui::test]
+    #[ignore = "scripts/test-native-terminal provides a private Core"]
+    fn project_action_runs_only_in_its_reviewed_checkout(cx: &mut TestAppContext) {
+        let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+        assert!(home.starts_with("/private/tmp") || home.starts_with("/tmp"));
+        assert!(std::env::var("HC_SESSION").unwrap().starts_with("test-"));
+        assert_eq!(std::env::var("SHELL").unwrap(), "/bin/sh");
+        cx.executor().allow_parking();
+        let core = crate::hc::Core::connect().unwrap();
+        let root = home.join("actions");
+        let project = root.join("shop");
+        let checkout = root.join("cart 'and' site");
+        fs::create_dir_all(&project).unwrap();
+        let git = |args: &[&str]| {
+            let mut cmd = Command::new("git");
+            for (name, _) in std::env::vars_os() {
+                if name.to_string_lossy().starts_with("GIT_") {
+                    cmd.env_remove(name);
+                }
+            }
+            let out = cmd
+                .current_dir(&project)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args([
+                    "-c",
+                    "user.name=Shop",
+                    "-c",
+                    "user.email=shop@example.test",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-b", "main"]);
+        git(&["commit", "--allow-empty", "-m", "Shop"]);
+        git(&["worktree", "add", "-b", "cart", "--", "../cart 'and' site"]);
+        fs::write(project.join(".site file"), b"local\n").unwrap();
+        fs::write(project.join(".orca.yaml"), "setup: echo wrong > ran").unwrap();
+        let host = Panels {
+            layout: Value::Null,
+            requests: RefCell::default(),
+        };
+        cx.update(|cx| {
+            host.init(cx);
+            host.theme(if std::env::var_os("NATIVE_DARK").is_some() {
+                WindowAppearance::Dark
+            } else {
+                WindowAppearance::Light
+            })
+            .install(cx);
+        });
+        let recipe = r#"printf '%s\n' 'shop & cart' >> result && pwd -P >> result && cat '.site file' >> result"#;
+        let model = cx.new(|cx| Model::new(|_| 1, Some(root.join("profile/window.json")), cx));
+        let main = project.display().to_string();
+        model.update(cx, |m, _| {
+            m.desk.kept.folder = main.clone();
+            m.desk
+                .projects_came(serde_json::from_value(json!({"pinned":[main]})).unwrap());
+            m.desk.kept.project_actions.insert(
+                main.clone(),
+                serde_json::from_value(json!([{
+                    "name":"Check cart","command":recipe,"files":[".site file"]
+                }]))
+                .unwrap(),
+            );
+        });
+        let window = cx.add_window(|w, cx| {
+            let mut shell = Shell::new(model.clone(), w, cx);
+            host.mount(&mut shell, w, cx);
+            shell
+        });
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|w, cx| {
+            w.activate_window();
+            model.update(cx, |m, cx| {
+                m.run(desk::menu::Do::ProjectActions(main.clone()), w, cx)
+            });
+        });
+        cx.run_until_parked();
+        let click = |cx: &mut VisualTestContext, id: &'static str| {
+            let at = cx.debug_bounds(id).expect(id).center();
+            cx.simulate_click(at, Default::default());
+            cx.run_until_parked();
+        };
+        click(cx, "project-tree-1");
+        click(cx, "project-review-0");
+        assert!(cx.debug_bounds("project-literal").is_some());
+        assert!(!checkout.join(".site file").exists());
+        assert!(!checkout.join("result").exists());
+        click(cx, "project-confirm");
+        let expected = format!("shop & cart\n{}\nlocal\n", checkout.display());
+        let result = checkout.join("result");
+        for _ in 0..120 {
+            let step = std::time::Duration::from_millis(25);
+            std::thread::sleep(step);
+            cx.executor().advance_clock(step);
+            cx.run_until_parked();
+            if fs::read_to_string(&result).as_deref().ok() == Some(expected.as_str())
+                && cx.debug_bounds("main-terminal").is_some()
+            {
+                break;
+            }
+        }
+        assert_eq!(fs::read_to_string(&result).unwrap(), expected);
+        assert!(
+            !project.join("result").exists()
+                && !project.join("ran").exists()
+                && !checkout.join("ran").exists()
+        );
+        assert!(cx.debug_bounds("main-terminal").is_some());
+        let rows = core.call("terminal.list", json!({})).unwrap();
+        let live = rows["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r["state"] == "live"
+                    && r["labels"]["native"] == "main"
+                    && r["labels"]["native_project"] == json!(checkout)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(live.len(), 1);
+        assert!(!live[0]["labels"].to_string().contains(recipe));
+        core.call("terminal.kill", json!({"terminal":live[0]["address"]}))
+            .unwrap();
     }
 
     /// Run in a new process with a disposable HOME and an empty core session.

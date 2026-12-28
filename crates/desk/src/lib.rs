@@ -51,6 +51,7 @@ pub use updates::UpdateReply;
 mod walk;
 mod words;
 mod worktrees;
+pub use worktrees::actions::install_worktree_guard;
 
 pub use composer::Composer;
 pub use desk::*;

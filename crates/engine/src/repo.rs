@@ -222,11 +222,23 @@ pub(crate) fn branches(root: &Path) -> Told<(Vec<Tree>, Vec<String>)> {
         "--format=%(refname:strip=2)",
         "refs/heads",
     ])?;
-    Ok((trees(&list), names.lines().map(String::from).collect()))
+    let reserved: std::collections::HashSet<_> =
+        client::place::worktree::archived_branches(&list).collect();
+    Ok((
+        trees(&list),
+        names
+            .lines()
+            .filter(|n| !reserved.contains(n))
+            .map(String::from)
+            .collect(),
+    ))
 }
 
 fn trees(list: &str) -> Vec<Tree> {
     let of = |tree: &str| {
+        if client::place::worktree::archived(tree) {
+            return None;
+        }
         let get = |name: &str| tree.split('\0').find_map(|l| l.strip_prefix(name));
         let path = get("worktree ")?;
         (get("bare").is_none() && Path::new(path).is_dir()).then(|| Tree {

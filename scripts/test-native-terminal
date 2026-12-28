@@ -24,6 +24,7 @@ for mode in light dark; do
         "$binary" --exact native::tests::restored_main_agent_receives_only_its_own_draft --ignored --nocapture
         "$binary" --exact native::tests::fresh_main_agent_receives_only_its_own_draft --ignored --nocapture
         "$binary" --exact native::tests::native_terminal_takes_keys_in_the_chat_folder --ignored --nocapture
+        "$binary" --exact native::tests::project_action_runs_only_in_its_reviewed_checkout --ignored --nocapture
         "$binary" --exact native::terminals::tests::only_the_restored_cli_gets_the_unsubmitted_draft --ignored --nocapture
         "$binary" --exact native::terminals::slots::tests::capacity_in_a_private_core --ignored --nocapture
         "$binary" --exact native::terminals::slots::tests::plus_reclaims_one_hidden_shell_and_explains_a_full_panel --ignored --nocapture

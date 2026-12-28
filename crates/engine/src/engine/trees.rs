@@ -84,6 +84,10 @@ fn create_in(parent: &Path, folder: &str, title: &str, from: Option<&str>) -> Re
     ])?;
     let (base, branch) = match from {
         Some(b) => {
+            ensure!(
+                !client::place::worktree::archived_branches(&entries).any(|name| name == b),
+                "Restore the archived checkout before using branch {b}"
+            );
             let reference = ["heads", "remotes"]
                 .map(|kind| format!("refs/{kind}/{b}"))
                 .into_iter()
@@ -189,6 +193,53 @@ mod tests {
             .unwrap()
             .trim()
             .to_owned()
+    }
+
+    #[test]
+    fn an_archived_checkout_cannot_be_chosen_until_restored() {
+        use client::place::worktree;
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let home = Home::at(root.join("profile")).unwrap();
+        let shop = root.join("shop");
+        let dir = root.join("trees");
+        fs::create_dir(&shop).unwrap();
+        git(&shop, &["init", "-b", "main"]);
+        git(&shop, &["config", "core.hooksPath", "/dev/null"]);
+        git(
+            &shop,
+            &[
+                "-c",
+                "user.name=Shop",
+                "-c",
+                "user.email=shop@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "Shop",
+                "--allow-empty",
+            ],
+        );
+        let project = client::place::wire(&shop);
+        let path = create_in(&dir, &project, "Cart", None).unwrap();
+        let trees = worktree::list(&project).unwrap();
+        let linked = &trees[1];
+        assert_eq!(linked.path, path);
+        let branch = linked.branch.as_ref().unwrap();
+        assert!(repo::branches(&shop).unwrap().1.contains(branch));
+        worktree::archive(&home, linked, || Ok(())).unwrap();
+        fs::create_dir(&path).unwrap();
+        let (trees, names) = repo::branches(&shop).unwrap();
+        assert_eq!(trees.len(), 1);
+        assert!(!names.contains(branch));
+        fs::remove_dir(&path).unwrap();
+        assert!(create_in(&dir, &project, "Site", Some(branch)).is_err());
+        let next = create_in(&dir, &project, "Cart", None).unwrap();
+        assert_ne!(next, path);
+        worktree::restore(&home, &worktree::saved(&home, &project).unwrap()[0]).unwrap();
+        assert!(repo::branches(&shop).unwrap().1.contains(branch));
+        assert!(create_in(&dir, &project, "Site", Some(branch)).is_ok());
     }
 
     #[test]

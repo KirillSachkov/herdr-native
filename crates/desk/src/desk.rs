@@ -152,6 +152,9 @@ pub struct Kept {
     pub folder: String,
     /// Last linked checkout and its main folder, for a checkout removed while away.
     pub linked: Option<(String, String)>,
+    /// Local commands are never taken from the repository or a transcript.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_actions: BTreeMap<String, Vec<client::place::worktree::Action>>,
     pub list: Keep,
     /// What was chosen last, by the agent.
     pub choices: BTreeMap<String, Settings>,

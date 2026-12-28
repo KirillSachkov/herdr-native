@@ -111,7 +111,13 @@ pub fn open<V: Render>(
     let back = replace(model, window, cx);
     let form = matches!(
         of,
-        "look" | "app-settings" | "limits" | "fonts" | "themes" | "resume-interrupted"
+        "look"
+            | "app-settings"
+            | "limits"
+            | "fonts"
+            | "themes"
+            | "project-actions"
+            | "resume-interrupted"
     );
     let focus = cx.focus_handle().tab_stop(form);
     focus.focus(window, cx);

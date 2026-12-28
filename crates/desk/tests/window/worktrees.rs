@@ -1,6 +1,234 @@
 use super::*;
 use talk::kit::Kit;
 
+fn project_window(cx: &mut TestAppContext, root: &std::path::Path) -> (Scene, &'static str) {
+    let path = client::place::wire(&root.join("shop"));
+    let project = format!("project-{path}").leak();
+    let profile = client::Home::at(root.join("profile")).unwrap();
+    let mut scene = Scene::new(
+        cx,
+        Some(profile.path().join("window.json")),
+        vec![Row {
+            folder: path.clone(),
+            project: path.clone(),
+            checkout: path.clone(),
+            ..row("a", 1, Status::Idle)
+        }],
+    );
+    scene.hear(vec![Word::News(News::Projects(Projects {
+        pinned: vec![path],
+        ..Default::default()
+    }))]);
+    scene.cx.update(|window, _| window.activate_window());
+    scene.press("look-of-list");
+    scene.press("look-tree");
+    scene.keys("escape");
+    scene.frame(240);
+    (scene, project)
+}
+
+fn open_actions(scene: &mut Scene, project: &'static str) {
+    scene.press_right(project);
+    scene.press("open-project-actions");
+    scene.frame(100);
+    assert!(scene.sees("project-actions"));
+}
+
+#[gpui::test]
+fn project_actions_require_the_exact_command_and_a_fresh_confirm_click(cx: &mut TestAppContext) {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let shop = root.join("shop");
+    fs::create_dir(&shop).unwrap();
+    fs::write(shop.join(".orca.yaml"), "setup: echo wrong > ran").unwrap();
+    let (mut scene, project) = project_window(cx, &root);
+    let launched = super::pages::record_launches(&mut scene);
+    open_actions(&mut scene, project);
+    assert!(!scene.sees("project-review-0"));
+    scene.press("project-new");
+    scene.write("Check cart");
+    scene.press("project-command");
+    let script = "echo 'Shop and cart' > result";
+    scene.write(script);
+    scene.keys("enter");
+    assert!(scene.sees("project-save"));
+    scene.press("project-save");
+    scene.frame(1000);
+    let kept: desk::Kept =
+        serde_json::from_slice(&fs::read(root.join("profile/window.json")).unwrap()).unwrap();
+    assert_eq!(
+        kept.project_actions[&client::place::wire(&shop)][0].command,
+        script
+    );
+    scene.press("project-review-0");
+    scene.drag("project-literal", "project-confirm");
+    assert!(launched.borrow().is_empty());
+    scene.keys("escape");
+    assert!(!scene.sees("project-actions"));
+    open_actions(&mut scene, project);
+    scene.press("project-review-0");
+    scene.cx.deactivate_window();
+    scene.press("project-confirm");
+    assert!(launched.borrow().is_empty());
+    scene.cx.update(|window, _| window.activate_window());
+    scene.frame(100);
+    scene.press("project-back");
+    scene.press("project-review-0");
+    scene.press("project-confirm");
+    assert!(matches!(launched.take().as_slice(),
+        [desk::Launch::Command{checkout,script:cmd}] if checkout.path==client::place::wire(&shop) && cmd==script));
+    assert!(!scene.sees("project-actions"));
+    assert!(!shop.join("ran").exists() && !shop.join("result").exists());
+    open_actions(&mut scene, project);
+    scene.press("project-edit-0");
+    scene.press("project-delete");
+    scene.press("project-confirm");
+    assert!(!scene.sees("project-review-0"));
+    assert!(launched.borrow().is_empty());
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn project_actions_prepare_archive_and_restore_the_selected_linked_checkout(
+    cx: &mut TestAppContext,
+) {
+    use client::place::worktree;
+    use std::{
+        fs,
+        io::{BufRead, BufReader, Read, Write},
+        os::unix::net::UnixListener,
+    };
+    let temp = tempfile::Builder::new()
+        .prefix("native-shop-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let shop = root.join("shop");
+    let linked = root.join("cart tree");
+    fs::create_dir(&shop).unwrap();
+    let git = |args: &[&str]| {
+        let mut cmd = std::process::Command::new("git");
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(name);
+            }
+        }
+        let output = cmd
+            .current_dir(&shop)
+            .env("HOME", &root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=Shop",
+                "-c",
+                "user.email=shop@example.test",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&["commit", "--allow-empty", "-m", "Shop"]);
+    git(&["worktree", "add", "-b", "cart", "--", "../cart tree"]);
+    fs::write(shop.join(".env"), b"local cart").unwrap();
+    let (mut scene, project) = project_window(cx, &root);
+    let launched = super::pages::record_launches(&mut scene);
+    open_actions(&mut scene, project);
+    scene.press("project-tree-1");
+    scene.press("project-new");
+    scene.write("Prepare");
+    scene.press("project-files");
+    scene.write(".env");
+    scene.press("project-save");
+    scene.press("project-review-0");
+    assert!(!linked.join(".env").exists());
+    scene.press("project-confirm");
+    scene.frame(80);
+    assert_eq!(fs::read(linked.join(".env")).unwrap(), b"local cart");
+    scene.press("project-archive");
+    scene.press("project-confirm");
+    assert!(scene.sees("project-problem") && linked.is_dir());
+    let under = |status| Row {
+        project: shop.display().to_string(),
+        folder: linked.display().to_string(),
+        checkout: linked.display().to_string(),
+        ..row("cart", 2, status)
+    };
+    scene
+        .cx
+        .update(|_, cx| desk::install_worktree_guard(cx, |_| Ok(())));
+    scene.rows(vec![under(Status::Working)], &[]);
+    scene.press("project-confirm");
+    assert!(scene.sees("project-problem") && linked.is_dir());
+    scene.rows(vec![under(Status::Idle)], &[]);
+    let home = client::Home::at(root.join("profile")).unwrap();
+    let socket = home.engine().unwrap();
+    assert!(socket.starts_with(&root));
+    let key = b"0123456789abcdef0123456789abcdef\n";
+    client::create_private(&socket.with_extension("key"), key).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let probe = std::thread::spawn(move || {
+        let until = std::time::Instant::now() + Duration::from_secs(8);
+        let mut conn = loop {
+            if let Ok((stream, _)) = listener.accept() {
+                break stream;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "missing maintenance probe"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        conn.set_nonblocking(false).unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut opening = [0; 33];
+        conn.read_exact(&mut opening).unwrap();
+        assert_eq!(&opening, key);
+        let mut line = String::new();
+        BufReader::new(&conn).read_line(&mut line).unwrap();
+        let call: Call = serde_json::from_str(&line).unwrap();
+        assert!(matches!(
+            call.request,
+            Request::Maintenance { transition: None }
+        ));
+        let news = News::Maintenance(Maintenance {
+            version: VERSION,
+            busy: vec![],
+            windows: 1,
+            preparing: false,
+            leaving: false,
+        });
+        serde_json::to_writer(&mut conn, &news).unwrap();
+        conn.write_all(b"\n").unwrap();
+    });
+    scene.press("project-confirm");
+    scene.frame(120);
+    probe.join().unwrap();
+    assert!(!linked.exists() && scene.sees("project-restore-0"));
+    scene.keys("escape");
+    open_actions(&mut scene, project);
+    scene.press("project-restore-0");
+    assert!(!linked.exists());
+    scene.press("project-confirm");
+    scene.frame(100);
+    assert_eq!(fs::read(linked.join(".env")).unwrap(), b"local cart");
+    assert!(
+        worktree::saved(&home, &client::place::wire(&shop))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(launched.borrow().is_empty());
+}
+
 fn choose(cx: &mut TestAppContext) -> Scene {
     let mut scene = Scene::with(cx, Head::default());
     scene.go(Page::New);

@@ -125,6 +125,11 @@ pub enum Launch {
         folder: std::path::PathBuf,
         base: Option<String>,
     },
+    /// Only after reviewing both the literal script and its target.
+    Command {
+        checkout: Box<client::place::worktree::Checkout>,
+        script: String,
+    },
     Login(Vec<String>),
     Install(String),
 }

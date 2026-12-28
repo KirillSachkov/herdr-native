@@ -64,6 +64,8 @@ The inbox, queue explanations and two visible conversations passed the window ch
 
 **8 · WT and accepted file, project, workspace and review additions.** Preserve the tested diff and comment flows. Capture each turn independently of the visible reply, as in [T3 Code](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/apps/server/src/orchestration-v2/CheckpointCaptureService.ts#L24-L63). Offer per-turn changes, search and viewed marks. Preview restore, protect later edits, keep the index and branch untouched and retain a way back. Check renamed and large files, conflicts, failed captures, worktree setup and restore, project commands and review after a restart.
 
+Project actions, explicit file preparation and putting a linked checkout away and back passed both window themes and a real isolated Core. Archiving preserves the full directory on the same volume, including ignored files. It does not reclaim disk space. Changes by turn are independent of the archive.
+
 ## Trial
 
 **9 · UP and integrated delivery.** Follow [updates](updates.md) and [the trial procedure](architecture.md#temporary-mac-trial-with-local-agents). Test update and rollback beside live stand-ins. Run the separate Mac build with imported settings, projects, optional panels and a local read-only copy of history. Check search, a fresh thread, files, split terminals, panel switching and reopening. Keep credentials, running sessions and the daily application untouched. Public release and installation require separate approval.

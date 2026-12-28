@@ -535,6 +535,21 @@ impl Side {
                     let words = tr::REMOVE_FROM_LIST.get();
                     lines.push(turn(words, Turn::Hide).with("x"));
                 }
+                if model.terminal
+                    && model.home_folder().is_some()
+                    && feed::places::absolute(&path)
+                    && std::env::var_os("HERDR_NATIVE_PREVIEW").is_none()
+                {
+                    lines.push(menu::Line::Rule);
+                    lines.push(
+                        menu::Line::pick(
+                            tr::PROJECT_ACTIONS.get(),
+                            false,
+                            Do::ProjectActions(path.clone()),
+                        )
+                        .with("terminal"),
+                    );
+                }
                 side.menu(lines, event, window, cx);
             }),
         )

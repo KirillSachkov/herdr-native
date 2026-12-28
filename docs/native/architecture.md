@@ -336,6 +336,12 @@ An ordinary `Close` checks the current state before touching children. A second 
 
 The client remembers the start of each watched range. After a disconnect `WatchFrom` can include 800 items before the usual tail. Equal item IDs and timestamps at the same positions allow the feed to retain its entity, folded state and scroll anchor. Compare metadata and original text separately because the layout stores text outside the item. On an incompatible range a remembered ID, timestamp, piece and pixel offset can recover the same message in one independent read. A missing message or an older engine falls back to the live view. Cache eviction skips requests that still need their draft or answer.
 
+## Project actions and archived checkouts
+
+A named action belongs to the local project in the private window settings. The confirmation shows the target, literal paths and the command. No repository file supplies commands. A background copy stages the requested entries, rejects links and publishes each path without replacement. A collision stops the remaining work, including the command. Previously published entries stay in place. The main terminal passes the approved script as one argument to the target shell.
+
+Archiving locks a linked worktree in Git and moves the whole directory into a private sibling on the same volume. For a nested tree that sibling is outside the main project. A private record in `saved-worktrees/` precedes the move. The engine filters the reserved branch and checkout from suggestions. Restore compares the original parent, project, checkout, Git administration directory, HEAD, branch, lock and index with the saved identities before moving anything back. A collision keeps both sides, even if the other directory is empty. Restart recovery can finish an interrupted move. The guard checks the engine and live Core sessions. It cannot detect arbitrary unrelated processes in the directory.
+
 ## Following folders
 
 Wire 35 distinguishes a missing folder from a failed access check. Two workers check folders before accepting a new conversation, message or handoff. The engine can keep serving other clients during a network or WSL lookup. After three seconds it reports an unavailable directory. It checks the destination again before committing the request. History stays readable even when its project is gone. If creation and the first send both fail the window restores the draft once.

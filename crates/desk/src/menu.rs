@@ -43,6 +43,7 @@ pub enum Do {
     Agent(String),
     Launch(crate::Launch),
     NewTerminal,
+    ProjectActions(String),
     ProjectTerminal {
         folder: String,
         agent: Option<String>,
@@ -898,6 +899,9 @@ fn draw_line(n: usize, line: &Line, chosen: bool, model: &Entity<Model>, look: L
                                     match &pick.act {
                                         Do::Asset(action) => Some(format!("asset-{}", action.id())),
                                         Do::Transfer(_) => Some("transfer-from-thread".into()),
+                                        Do::ProjectActions(_) => {
+                                            Some("open-project-actions".into())
+                                        }
                                         Do::Beside(..) => Some("open-beside".into()),
                                         Do::Branch(..) => Some("branch-from-message".into()),
                                         Do::Quote(..) => Some("quote-selection".into()),

@@ -55,6 +55,10 @@ pub(super) fn bind(
     cx: &mut gpui::App,
 ) {
     desk::remote::install(cx, remote::project::reader);
+    desk::install_worktree_guard(cx, |tree| {
+        let rows = Core::connect()?.call("terminal.list", json!({}))?;
+        checkout_idle(tree, &rows)
+    });
     // The local find field and the shell both own Escape. In particular it
     // must not stop a turn in the chat behind a terminal.
     cx.bind_keys([gpui::KeyBinding::new(
@@ -163,6 +167,46 @@ pub(super) fn tab() -> Guest {
         width: 580.,
         props: json!({"tab":{"title":{"en":tr::TERMINAL.en,"ru":tr::TERMINAL.ru}}}),
     }
+}
+
+/// Even a hidden split or a shell opened from another window can still
+/// own the checkout. A remote cwd is never a path on this machine.
+fn checkout_idle(tree: &std::path::Path, list: &serde_json::Value) -> anyhow::Result<()> {
+    let rows = list["terminals"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Missing list of terminals"))?;
+    let canonical = tree.canonicalize().ok();
+    let inside = |path: &str| {
+        let guest = desk::wsl().and_then(|g| g.paths.windows(path));
+        let path = std::path::Path::new(guest.as_deref().unwrap_or(path));
+        path.starts_with(tree)
+            || canonical.as_ref().is_some_and(|root| {
+                path.is_absolute() && path.canonicalize().is_ok_and(|at| at.starts_with(root))
+            })
+    };
+    for row in rows {
+        if row["state"] != "live" {
+            continue;
+        }
+        let address = row["address"]
+            .as_str()
+            .filter(|a| !a.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Missing terminal address"))?;
+        if address.contains('/') {
+            continue;
+        }
+        let paths = [
+            &row["cwd"],
+            &row["foreground"]["cwd"],
+            &row["labels"]["native_project"],
+        ];
+        anyhow::ensure!(
+            !paths.iter().filter_map(|s| s.as_str()).any(inside),
+            "{}",
+            tr::CHECKOUT_IN_USE.get()
+        );
+    }
+    Ok(())
 }
 
 fn folder(current: Option<PathBuf>, project: &str) -> Result<PathBuf, String> {
@@ -347,11 +391,13 @@ fn local_argv(what: &Launch, directory: &std::path::Path) -> anyhow::Result<Vec<
     {
         // The upstream fallback for an unfamiliar shell exports the
         // launcher's PATH. A Linux command must keep its Linux search path.
-        let shell = if matches!(what, Launch::Login(_) | Launch::Install(_))
-            && !matches!(
-                guest.shell.rsplit('/').next(),
-                Some("sh" | "bash" | "zsh" | "dash" | "ksh" | "fish")
-            ) {
+        let shell = if matches!(
+            what,
+            Launch::Login(_) | Launch::Install(_) | Launch::Command { .. }
+        ) && !matches!(
+            guest.shell.rsplit('/').next(),
+            Some("sh" | "bash" | "zsh" | "dash" | "ksh" | "fish")
+        ) {
             "/bin/sh".into()
         } else {
             guest.shell.clone()
@@ -384,15 +430,19 @@ fn argv(sh: String, what: &Launch, windows: bool) -> anyhow::Result<Vec<String>>
             anyhow::bail!("A new worktree needs a main terminal")
         }
         Launch::Login(cmd) if windows => powershell(sh, crate::programs::powershell_line(cmd)),
-        Launch::Install(recipe) if windows => powershell(sh, recipe.clone()),
+        Launch::Install(recipe) | Launch::Command { script: recipe, .. } if windows => {
+            powershell(sh, recipe.clone())
+        }
         Launch::Login(cmd) => crate::window::unix_agent_argv(sh, cmd.clone(), true),
-        // Only the local profile table supplies installer recipes. The
-        // project, transcript, file names and session IDs are never scripts.
-        Launch::Install(recipe) => crate::window::unix_agent_argv(
-            sh,
-            vec!["/bin/sh".into(), "-c".into(), recipe.clone()],
-            true,
-        ),
+        // An installer from the profile table or a user-confirmed recipe.
+        // Project files, transcript text and session IDs are never scripts.
+        Launch::Install(recipe) | Launch::Command { script: recipe, .. } => {
+            crate::window::unix_agent_argv(
+                sh,
+                vec!["/bin/sh".into(), "-c".into(), recipe.clone()],
+                true,
+            )
+        }
     })
 }
 fn remember(choices: &mut Vec<(String, String)>, project: &str, address: &str) {
@@ -555,7 +605,7 @@ impl Terminals {
     }
 
     fn begin(&mut self, what: &Launch, reopen: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.starting {
+        if self.starting || matches!(what, Launch::Command { .. }) {
             return;
         }
         if matches!(
@@ -1115,6 +1165,29 @@ mod tests {
         }
         vt.write(b"\x1b[?2004l");
         assert!(agent_draft(&vt, "shop").is_none());
+    }
+
+    #[test]
+    fn archive_guard_includes_hidden_local_shells_and_ignores_remote_names() {
+        let tree = std::env::temp_dir().join("shop checkout");
+        let child = tree.join("site");
+        let idle = json!({"terminals":[
+            {"state":"finished","address":"t1","cwd":tree},
+            {"state":"live","address":"other/t2","cwd":child,"labels":{"native_project":tree}},
+            {"state":"live","address":"t3","cwd":tree.with_file_name("shop checkout 2")}
+        ]});
+        assert!(checkout_idle(&tree, &idle).is_ok());
+        assert!(checkout_idle(&tree, &json!({})).is_err());
+        assert!(checkout_idle(&tree, &json!({"terminals":[{"state":"live"}]})).is_err());
+        for mut row in [
+            json!({"cwd":child}),
+            json!({"foreground":{"cwd":child}}),
+            json!({"labels":{"native_project":tree}}),
+        ] {
+            row["address"] = json!("t4");
+            row["state"] = json!("live");
+            assert!(checkout_idle(&tree, &json!({"terminals":[row]})).is_err());
+        }
     }
 
     #[test]

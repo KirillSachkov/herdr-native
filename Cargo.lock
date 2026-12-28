@@ -1275,7 +1275,9 @@ name = "client"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "cap-std",
  "libc",
+ "serde",
  "serde_json",
  "talk",
  "tempfile",

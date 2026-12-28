@@ -2636,6 +2636,9 @@ impl Model {
             Do::Separate(on) => self.separate(on, cx),
             Do::Base(branch) => self.pick_branch(branch, cx),
             Do::Launch(command) => self.launch(command, cx),
+            Do::ProjectActions(folder) => {
+                crate::worktrees::actions::open(cx.entity(), folder, window, cx)
+            }
             Do::ProjectTerminal { folder, agent } => {
                 if !self.terminal {
                     return;

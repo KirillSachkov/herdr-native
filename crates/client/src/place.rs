@@ -1,5 +1,9 @@
 //! Where a folder belongs: its repository and the branch it is on.
 
+mod move_new;
+pub use move_new::move_new_at;
+pub mod worktree;
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};

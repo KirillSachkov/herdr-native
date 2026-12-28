@@ -190,7 +190,9 @@ impl Terminals {
         let desk = &model.read(cx).desk;
         let page = desk.page.clone();
         let mut agent = match what {
-            Launch::Agent(_) if std::env::var_os("HERDR_NATIVE_PREVIEW").is_some() => {
+            Launch::Agent(_) | Launch::Command { .. }
+                if std::env::var_os("HERDR_NATIVE_PREVIEW").is_some() =>
+            {
                 model.update(cx, |m, cx| {
                     m.say(tr::DEMO_NO_AGENT_TERMINALS.get().into(), cx)
                 });
@@ -205,9 +207,11 @@ impl Terminals {
                 agent.as_mut().and_then(|a| a.tree.take()),
             ),
             Launch::In(path) => (Some(path.clone()), None),
+            Launch::Command { checkout, .. } => (Some(checkout.path.clone().into()), None),
             Launch::Worktree { folder, base } => (Some(folder.clone()), Some(base.clone())),
             _ => (None, None),
         };
+        let recipe = matches!(what, Launch::Command { .. }).then(|| what.clone());
         let remote = match what {
             Launch::Remote { machine, folder } => Some((machine.clone(), folder.clone())),
             _ => None,
@@ -272,9 +276,21 @@ impl Terminals {
             } else {
                 path
             };
-            let command = match command {
-                Some(command) => command,
-                None => local_argv(&Launch::Shell, &path)?,
+            let command = match (command, recipe.as_ref()) {
+                (Some(command), None) => command,
+                (None, Some(run @ Launch::Command { checkout, script })) => {
+                    anyhow::ensure!(
+                        !script.trim().is_empty()
+                            && !script.chars().any(char::is_control)
+                            && path == std::path::Path::new(&checkout.path)
+                            && !checkout.locked,
+                        "Invalid project command"
+                    );
+                    checkout.verify()?;
+                    local_argv(run, &path)?
+                }
+                (None, None) => local_argv(&Launch::Shell, &path)?,
+                _ => anyhow::bail!("Invalid terminal launch"),
             };
             let dir = path.to_string_lossy().into_owned();
             labels["native_project"] = json!(dir);

@@ -1,4 +1,5 @@
 //! Choosing a place for a new conversation never switches an existing checkout.
+pub(crate) mod actions;
 use crate::{
     Draft, Model, Page,
     menu::{Do, Line, Lines},
