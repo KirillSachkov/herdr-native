@@ -66,7 +66,7 @@ An isolated installed browser now passes the actual pipe, input, video, clipboar
 
 **5 · WI except WI-15.** Replace Unix assumptions in client transport, process ownership and update layout. Follow Kit `docs/windows.md`, `src/kin_windows.rs` and `src/windows.rs`. Check paths with both separators, shares, Unicode and spaces, PowerShell, WSL image transfer, installed executables, shortcuts and opening the selected file. Distinguish x64 and ARM64 compilation from a running Native build. Verify no extra console, orphaned jobs or replacement of a busy executable on update and rollback.
 
-On Windows Server the installer, Cyrillic paths with spaces, import, native PowerShell continuation and the agent job with a hidden helper passed. The system clipboard returned two paths and the expected pixels. A physical Windows desktop, Windows on ARM and a live WSL distribution still need verification.
+The Windows run also checks a conflicting WSL profile before entering a distribution. An interactive hosted desktop requests the real window check in both themes. On Windows Server the installer, Cyrillic paths with spaces, import, native PowerShell continuation and the agent job with a hidden helper passed. The system clipboard returned two paths and the expected pixels. A physical Windows desktop, Windows on ARM and a live WSL distribution still need verification.
 
 ## Performance
 

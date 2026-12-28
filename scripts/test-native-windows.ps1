@@ -1,5 +1,5 @@
-# Test a built Native window in a disposable Windows profile. With -Window
-# this also requires the real sibling engine and a desktop capable of GPUI.
+# Test a built Native window in a disposable Windows profile. Only an
+# interactive GitHub-hosted desktop opts in to -Window automatically.
 param(
     [string]$Binary = (Join-Path $PSScriptRoot '..\target\debug\herdr-app.exe'),
     [string]$Engine,
@@ -8,7 +8,17 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
 
-function Start-HerdrNativeProbe($Program, $Arguments, $AppDirectory) {
+function Test-HerdrHostedDesktop {
+    if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $env:RUNNER_OS -cne 'Windows' -or -not [Environment]::UserInteractive) { return $false }
+    $current = [Diagnostics.Process]::GetCurrentProcess()
+    try { return $current.SessionId -gt 0 }
+    finally { $current.Dispose() }
+}
+
+$hostedDesktop = $Engine -and (Test-HerdrHostedDesktop)
+
+function Start-HerdrNativeProbe($Program, $Arguments, $AppDirectory, $EngineDirectory = "$scratch\engine") {
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $Program
     $start.Arguments = $Arguments
@@ -17,6 +27,7 @@ function Start-HerdrNativeProbe($Program, $Arguments, $AppDirectory) {
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
     $environment = $start.EnvironmentVariables
     $environment.Clear()
     $environment['SystemRoot'] = $env:SystemRoot
@@ -31,12 +42,16 @@ function Start-HerdrNativeProbe($Program, $Arguments, $AppDirectory) {
     $environment['XDG_CONFIG_HOME'] = "$scratch\config"
     $environment['XDG_STATE_HOME'] = "$scratch\state"
     $environment['HERDR_APP_HOME'] = $AppDirectory
-    $environment['HERDR_NATIVE_HOME'] = "$scratch\engine"
+    $environment['HERDR_NATIVE_HOME'] = $EngineDirectory
     $environment['HERDR_KIT_STATE'] = "$scratch\state"
+    $environment['STAND_IN_HOME'] = "$scratch\agents"
+    $environment['CLAUDE_CONFIG_DIR'] = "$scratch\agents\claude"
+    $environment['CODEX_HOME'] = "$scratch\agents\codex"
     $environment['HERDR_NATIVE_DEFER_PROBES'] = '1'
     $environment['HERDR_NATIVE_DRAWN'] = '1'
     $environment['HERDR_NATIVE_BACKGROUND'] = '1'
     $environment['HC_SESSION'] = "test-$nonce"
+    if ($hostedDesktop) { $environment['GPUI_DISABLE_DIRECT_COMPOSITION'] = '1' }
     $process = [Diagnostics.Process]::Start($start)
     [pscustomobject]@{
         Process = $process
@@ -64,6 +79,49 @@ function Complete-HerdrNativeProbe($Run, $Expected = 0) {
     }
 }
 
+function Test-HerdrNativeWslSelection {
+    # Never select or enter a real distribution. The check is always for a
+    # different machine, so the engine must reject it before running wsl.exe.
+    $directory = Join-Path $scratch 'Choice profile'
+    $state = Join-Path $scratch 'Choice state'
+    $settings = Join-Path $directory 'settings.json'
+    $marker = Join-Path $state 'wsl-distribution'
+    New-Item -ItemType Directory -Path $directory | Out-Null
+    $selected = "Shop $name $nonce"
+    $other = "Site $name $nonce"
+    $check = 'wsl --check "' + $other + '"'
+    $message = Complete-HerdrNativeProbe (Start-HerdrNativeProbe $engineExe $check $directory $state) 1
+    if (-not $message.Contains("uses Windows, but this is $other") -or
+        -not $message.Contains('herdr-native.ps1 wsl "' + $other + '"') -or
+        (Test-Path -LiteralPath $marker)) { throw 'WSL check changed a Windows profile or lost the requested name.' }
+
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    [IO.File]::WriteAllText($settings, (@{wsl=$selected} | ConvertTo-Json), $utf8)
+    $message = Complete-HerdrNativeProbe (Start-HerdrNativeProbe $engineExe 'wsl --windows' $directory $state) 1
+    if (-not $message.Contains("settings.json selects $selected") -or
+        (Test-Path -LiteralPath $marker)) { throw 'A conflicting WSL setting was ignored.' }
+    [IO.File]::Delete($settings)
+
+    # This one-off process has exited. Reuse its empty private file so the
+    # synthetic selection keeps the engine's owner SID and ACL even in CI.
+    [IO.File]::Move((Join-Path $state 'engine.lock'), $marker)
+    [IO.File]::WriteAllText($marker, $selected, $utf8)
+    $message = Complete-HerdrNativeProbe (Start-HerdrNativeProbe $engineExe $check $directory $state) 1
+    if (-not $message.Contains("uses $selected, but this is $other") -or
+        -not $message.Contains('herdr-native.ps1 wsl "' + $other + '"') -or
+        [IO.File]::ReadAllText($marker) -cne $selected) { throw 'WSL check lost the selection or the recovery command.' }
+
+    $projects = Join-Path $state 'first-projects.json'
+    [IO.File]::Copy((Join-Path $scratch 'engine\first-projects.json'), $projects)
+    $message = Complete-HerdrNativeProbe (Start-HerdrNativeProbe $engineExe 'wsl --windows' $directory $state) 1
+    if (-not $message.Contains('already has chats or projects') -or
+        [IO.File]::ReadAllText($marker) -cne $selected) { throw 'The machine changed under an imported project.' }
+    [IO.File]::Delete($projects)
+    $null = Complete-HerdrNativeProbe (Start-HerdrNativeProbe $engineExe 'wsl --windows' $directory $state)
+    if (Test-Path -LiteralPath $marker) { throw 'Empty profile kept the WSL selection.' }
+    Write-Host 'WSL selection, conflicting names and return to Windows passed without entering WSL.'
+}
+
 function Test-HerdrNativeWindow($Mode) {
     [IO.File]::WriteAllText("$app\settings.json", (@{appearance=$Mode} | ConvertTo-Json))
     $run = Start-HerdrNativeProbe $windowExe '--native' $app
@@ -75,14 +133,17 @@ function Test-HerdrNativeWindow($Mode) {
             $process.Refresh()
         } while (-not $process.HasExited -and [DateTime]::UtcNow -lt $limit -and
                  ($process.MainWindowHandle -eq 0 -or -not (Test-Path -LiteralPath "$scratch\engine\journal.db")))
-        if (-not $process.HasExited) {
+        $visible = -not $process.HasExited -and $process.MainWindowHandle -ne 0
+        if ($visible) {
             # The drawing counter is reported once a second.
-            Start-Sleep -Milliseconds 1500
+            Start-Sleep -Milliseconds 2000
             if (-not $process.CloseMainWindow()) { throw "No Native $Mode window to close." }
+        } elseif (-not $process.HasExited) {
+            throw "Timed out waiting for a visible Native $Mode window."
         }
         try { $log = Complete-HerdrNativeProbe $run }
         finally { $process = $null }
-        if ($log -notmatch "native theme $Mode" -or $log -notmatch 'drawn [1-9]' -or
+        if (-not $visible -or $log -notmatch "native theme $Mode" -or $log -notmatch 'drawn [1-9]' -or
             $log -notmatch 'native engine connected') {
             throw "The $Mode window did not draw and connect to the engine. $log"
         }
@@ -126,7 +187,7 @@ $windowExe = "$scratch\bin\window.exe"
 $engineExe = "$scratch\bin\herdr-native-engine.exe"
 New-Item -ItemType Directory -Path $scratch | Out-Null
 try {
-    foreach ($directory in @('bin', 'config\herdr-app', 'source', 'Shop tools', 'Local', 'Roaming')) {
+    foreach ($directory in @('bin', 'config\herdr-app', 'source', 'Shop tools', 'Local', 'Roaming', 'agents')) {
         New-Item -ItemType Directory -Path (Join-Path $scratch $directory) | Out-Null
     }
     Copy-Item -LiteralPath $source -Destination $windowExe
@@ -156,7 +217,8 @@ try {
     if ($keys.'cmd-n' -or 'ctrl-shift-n' -notin $keys.PSObject.Properties.Name -or
         $null -ne $keys.'ctrl-shift-n' -or $keys.f7 -ne 'kit.file') { throw 'Unexpected Windows keys.' }
     Write-Host "Native Windows profile, projects, wire $wire and shortcuts passed."
-    if ($Window) {
+    if ($Engine) { Test-HerdrNativeWslSelection }
+    if ($Window -or $hostedDesktop) {
         foreach ($mode in @('light', 'dark')) { Test-HerdrNativeWindow $mode }
         Write-Host 'Native Windows GPUI and engine startup passed in both themes.'
     }
