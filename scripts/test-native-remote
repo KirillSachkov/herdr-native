@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Exercise Files and Changes against four private, local hc sessions."""
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import signal
+import subprocess as sp
+import tempfile
+
+
+TEST = "native::terminals::remote::project::live::same_path_on_two_real_cores_and_a_reconnect_before_delivery"
+
+
+def build():
+    build = sp.run([
+        "cargo", "test", "--quiet", "--locked", "-p", "herdr-app", "--features",
+        "native", "--bin", "herdr-app", "--no-run", "--message-format=json-render-diagnostics",
+    ], check=True, stdout=sp.PIPE)
+    binary, = (
+        row["executable"] for row in map(json.loads, build.stdout.splitlines())
+        if row.get("executable") and row["target"]["name"] == "herdr-app"
+    )
+    return binary
+
+
+def profile(root, name, hc):
+    home = root / name
+    (home / "bin").mkdir(parents=True)
+    (home / "bin/hc").symlink_to(hc)
+    (home / ".profile").write_text('export PATH="$HOME/bin:$PATH"\n')
+    return dict(
+        HOME=home, HC_SESSION="test-" + root.name.split(".")[-1] + ("" if name == "main" else "-" + name),
+        SHELL="/bin/sh", PATH=f"{home}/bin:/usr/bin:/bin", GIT_CONFIG_NOSYSTEM="1",
+        HERDR_APP_HOME=home / "app", HERDR_NATIVE_HOME=home / "native",
+        XDG_CONFIG_HOME=home / "config", XDG_STATE_HOME=home / "state",
+        XDG_CACHE_HOME=home / "cache", XDG_DATA_HOME=home / "data", XDG_RUNTIME_DIR=home,
+    )
+
+
+def peer(root, name, env, hc):
+    # All peers share one filesystem. Give the same RPC cwd a different
+    # checkout on each peer. Only the mount is synthetic, Git is real.
+    home = env["HOME"]
+    checkout = home / "checkout"
+    checkout.mkdir()
+    wrapper = home / "bin/git"
+    wrapper.write_text(
+        "#!/bin/sh\nset -eu\n"
+        f'[ "$(pwd -P)" = {shlex.quote(str(root / "visible"))} ] || exit 80\n'
+        'cd "$HOME/checkout"\nexec /usr/bin/git "$@"\n'
+    )
+    wrapper.chmod(0o700)
+
+    def git(*args):
+        sp.run(["/usr/bin/git", *args], env=env, cwd=checkout, check=True, timeout=15)
+
+    git("init", "-q")
+    stock = checkout / "stock file"
+    stock.write_text(f"was {name}\n")
+    git("add", stock.name)
+    git("-c", "user.name=Shop", "-c", "user.email=shop@example.test", "commit", "-qm", "base")
+    stock.write_text(f"now {name}\n")
+    via = root / f"via-{name}"
+    command = ["/usr/bin/env", "-i", *(f"{k}={v}" for k, v in env.items()),
+               hc, "connect", "--session", env["HC_SESSION"]]
+    via.write_text("#!/bin/sh\nset -eu\ncd " + shlex.quote(str(home)) + "\nexec " + shlex.join(command) + "\n")
+    via.chmod(0o700)
+    return via
+
+
+def run(root, binary, hc):
+    envs = {name: profile(root, name, hc) for name in ("main", "shop", "site", "replacement")}
+    main = envs["main"]
+    main["HERDR_TEST_REMOTE"] = root
+    (root / "session").write_text(main["HC_SESSION"])
+    (root / "visible").mkdir()
+    local = root / "visible/stock file"
+    local.write_text("local draft\n")
+    try:
+        for name in ("shop", "site", "replacement"):
+            env = envs[name]
+            via = peer(root, name, env, hc)
+            if name != "replacement":
+                sp.run([hc, "machine", "add", "--name", name, "--via", via, "--session", env["HC_SESSION"]],
+                       env=main, cwd=root, check=True, timeout=15, capture_output=True)
+        result = sp.run([binary, "--exact", TEST, "--ignored", "--nocapture"],
+                        env=main, cwd=root, check=True, stdout=sp.PIPE, text=True, timeout=100)
+        if "1 passed" not in result.stdout or local.read_text() != "local draft\n":
+            raise RuntimeError("The live Core check did not run or wrote to the local folder")
+        print(result.stdout.strip())
+    finally:
+        failures = []
+        for name, env in envs.items():
+            try:
+                sp.run([hc, "server", "stop"], env=env, cwd=env["HOME"], check=True,
+                       timeout=15, capture_output=True)
+            except (sp.SubprocessError, OSError):
+                failures.append(name)
+        if failures:
+            raise RuntimeError(f"Could not stop private sessions for {failures}")
+
+
+def interrupt(_signal, _frame):
+    raise KeyboardInterrupt
+
+
+if __name__ == "__main__":
+    os.chdir(Path(__file__).resolve().parents[1])
+    hc = shutil.which("hc")
+    if not hc:
+        raise SystemExit("Install hc to run the local Core check")
+    binary = build()
+    signal.signal(signal.SIGTERM, interrupt)
+    with tempfile.TemporaryDirectory(prefix="hn-remote.", dir="/tmp") as tmp:
+        run(Path(tmp).resolve(), binary, str(Path(hc).absolute()))

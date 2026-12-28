@@ -1,7 +1,8 @@
 //! Only fixed, read-only Git operations go through Core's exec channel.
 //! The cwd, file and search terms are separate arguments on that machine.
-use super::{Core, connections, machine, valid_address};
+use super::{Core, Watch, connections, machine, valid_address};
 use desk::remote::{Content, Entry, Kind, Problem, Query, Reply, Target};
+use std::sync::{Arc, Mutex};
 
 const LIMIT: usize = 2 * 1024 * 1024;
 const MAX_ROWS: usize = 20_000;
@@ -9,13 +10,50 @@ const MAX_ROWS: usize = 20_000;
 type Run = fn(&str, &str, &[String], Option<String>) -> Result<(i32, Vec<u8>, Vec<u8>), String>;
 type Git<'a> = dyn Fn(&[&str]) -> Result<Vec<u8>, Problem> + 'a;
 
-pub(in crate::native::terminals) fn read(
+/// A subscription belongs to a single panel. No polling and no new Core
+/// process on each keystroke. A refresh starts from a new listing.
+pub(in crate::native::terminals) fn reader() -> Arc<desk::remote::Read> {
+    reader_with(crate::mods::run_remote)
+}
+
+fn reader_with(run: Run) -> Arc<desk::remote::Read> {
+    let active = Mutex::new(None);
+    Arc::new(move |target, expected, query| {
+        let mut line = active.lock().map_err(|_| Problem::Unavailable)?;
+        let result = observe(&mut line, target, expected, query, run);
+        if matches!(result, Err(Problem::Unavailable)) {
+            *line = None;
+        }
+        result
+    })
+}
+
+#[cfg(all(test, unix))]
+mod live;
+
+fn observe(
+    line: &mut Option<Watch>,
     target: &Target,
     expected: Option<&str>,
     query: &Query,
+    run: Run,
 ) -> Result<Reply, Problem> {
-    let core = Core::connect().map_err(|_| Problem::Unavailable)?;
-    read_with(&core, target, expected, query, crate::mods::run_remote)
+    if expected.is_none() {
+        if matches!(query, Query::Read(_)) {
+            return Err(Problem::Unavailable);
+        }
+        let core = Core::connect().map_err(|_| Problem::Unavailable)?;
+        *line = Some(Watch::start(&core).map_err(|_| Problem::Unavailable)?);
+    }
+    let line = line.as_ref().ok_or(Problem::Unavailable)?;
+    if !line.continuous() {
+        return Err(Problem::Unavailable);
+    }
+    let result = read_with(&line.core, target, expected, query, run);
+    if !line.continuous() {
+        return Err(Problem::Unavailable);
+    }
+    result
 }
 
 fn read_with(
@@ -35,12 +73,7 @@ fn read_with(
     {
         return Err(Problem::Unavailable);
     }
-    let current = || {
-        connections(core)
-            .remove(on)
-            .map(|id| serde_json::json!(id).to_string())
-            .ok_or(Problem::Unavailable)
-    };
+    let current = || connections(core).remove(on).ok_or(Problem::Unavailable);
     let connection = current()?;
     if expected.is_some_and(|id| id != connection) {
         return Err(Problem::Unavailable);
@@ -259,7 +292,6 @@ mod tests {
     use super::*;
     use crate::hc::with_test_rpc;
     use serde_json::json;
-    use std::sync::Arc;
 
     fn target(name: &str) -> Target {
         Target {
@@ -269,13 +301,13 @@ mod tests {
         }
     }
 
-    fn core(mut since: impl FnMut() -> u64 + Send + 'static) -> Arc<Core> {
+    fn core(mut instance: impl FnMut() -> u64 + Send + 'static) -> Arc<Core> {
         with_test_rpc(move |request| {
             assert_eq!(request["method"], "machine.list");
-            let at = since();
+            let id = format!("a-{}", instance());
             Some(Ok(json!({"machines":[
-                {"state":"connected","name":"shop","id":"a","since_ms":at},
-                {"state":"connected","name":"site","id":"b","since_ms":1}
+                {"state":"connected","name":"shop","id":id,"target":"shop"},
+                {"state":"connected","name":"site","id":"b","target":"site","since_ms":null}
             ]})))
         })
     }

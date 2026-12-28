@@ -15,17 +15,19 @@ struct Restored {
 }
 
 fn restore_from(
-    core: &Core,
+    core: &Arc<Core>,
     mut expected: Pages,
     saved: &BTreeMap<String, Value>,
 ) -> anyhow::Result<Restored> {
     let remote = expected.keys().any(|key| remote::machine(key).is_some());
+    let watch = remote.then(|| remote::Watch::start(core).ok()).flatten();
     let before = remote.then(|| remote::connections(core));
     let rows = core.call("terminal.list", json!({}))?;
     anyhow::ensure!(rows["terminals"].is_array(), "Missing list of terminals");
     let mut waiting = BTreeSet::new();
     if let Some(before) = before {
         let after = remote::connections(core);
+        let unchanged = watch.as_ref().is_some_and(remote::Watch::continuous);
         expected.retain(|key, _| {
             let Some(name) = remote::machine(key) else {
                 return true;
@@ -33,9 +35,10 @@ fn restore_from(
             if !remote::valid_address(key) {
                 return true;
             }
-            if before
-                .get(name)
-                .is_some_and(|id| Some(id) == after.get(name))
+            if unchanged
+                && before
+                    .get(name)
+                    .is_some_and(|id| Some(id) == after.get(name))
             {
                 return true;
             }
@@ -171,8 +174,8 @@ mod tests {
         json!({"address":key,"cwd":"/work/site","labels":{"native":"main","native_machine":"shop","native_project":"/work/site"},"state":"live"})
     }
 
-    fn machines(since: usize) -> Value {
-        json!({"machines":[{"state":if since==0 {"dialing"} else {"connected"},"id":"dev","name":"shop","since_ms":since}]})
+    fn machines(instance: usize) -> Value {
+        json!({"machines":[{"state":if instance==0 {"dialing"} else {"connected"},"id":format!("dev-{instance}"),"name":"shop","target":"shop"}]})
     }
 
     #[test]
@@ -192,6 +195,7 @@ mod tests {
             let mut replies = [first, last].into_iter();
             let core = with_test_rpc(move |request| {
                 Some(Ok(match request["method"].as_str().unwrap() {
+                    "events.subscribe" => json!({"channel":3,"terminals":[]}),
                     "machine.list" => machines(replies.next().unwrap()),
                     "terminal.list" => json!({"terminals":[shell("shop/two")]}),
                     method => panic!("{method}"),
@@ -221,10 +225,10 @@ mod tests {
             ("id", json!(null)),
             ("id", json!("  ")),
             ("id", json!({})),
-            ("since_ms", json!(null)),
-            ("since_ms", json!("5")),
-            ("since_ms", json!(-1)),
-            ("since_ms", json!(0)),
+            ("target", json!(null)),
+            ("target", json!(" ")),
+            ("session", json!(1)),
+            ("session", json!("")),
         ] {
             let mut list = machines(5);
             list["machines"][0][field] = invalid;
@@ -233,6 +237,7 @@ mod tests {
         for list in lists {
             let core = with_test_rpc(move |request| {
                 Some(Ok(match request["method"].as_str().unwrap() {
+                    "events.subscribe" => json!({"channel":3,"terminals":[]}),
                     "machine.list" => list.clone(),
                     "terminal.list" => json!({"terminals":[]}),
                     method => panic!("{method}"),
@@ -254,6 +259,20 @@ mod tests {
             Some(Ok(json!({})))
         });
         assert!(restore_from(&core, local, &BTreeMap::new()).is_err());
+        for reply in [json!({"channel":3}), json!({})] {
+            let core = with_test_rpc(move |request| {
+                Some(Ok(match request["method"].as_str().unwrap() {
+                    "events.subscribe" => reply.clone(),
+                    "machine.list" => machines(1),
+                    "terminal.list" => json!({"terminals":[]}),
+                    method => panic!("{method}"),
+                }))
+            });
+            let expected = Pages::from([("shop/one".into(), None)]);
+            let pages = restore_from(&core, expected, &BTreeMap::new()).unwrap();
+            assert!(pages.waiting.contains("shop"));
+            assert!(pages.stale.is_empty());
+        }
     }
 
     #[gpui::test]

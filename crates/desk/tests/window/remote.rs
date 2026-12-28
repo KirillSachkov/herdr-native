@@ -22,8 +22,10 @@ fn remote_files_search_and_diffs_stay_on_the_selected_machine(cx: &mut TestAppCo
     let mut scene = Scene::with(cx, Head::default());
     let requests = Arc::new(Mutex::new(Vec::new()));
     let log = requests.clone();
+    let readers = Arc::new(Mutex::new(Vec::new()));
+    let opened = readers.clone();
     scene.cx.update(|_, cx| {
-        remote::install(cx, move |target, stamp, query| {
+        let reader: Arc<remote::Read> = Arc::new(move |target, stamp, query| {
             assert_eq!(target.folder, "/w/shop");
             assert_eq!(target.terminal, format!("{}/t1", target.machine));
             let connection = format!("{}-one", target.machine);
@@ -65,7 +67,13 @@ fn remote_files_search_and_diffs_stay_on_the_selected_machine(cx: &mut TestAppCo
                 connection,
                 content,
             })
-        })
+        });
+        remote::install(cx, move || {
+            let read = reader.clone();
+            let scoped: Arc<remote::Read> = Arc::new(move |t, id, q| read(t, id, q));
+            opened.lock().unwrap().push(Arc::downgrade(&scoped));
+            scoped
+        });
     });
     terminal(&mut scene, "shop");
     scene.asked();
@@ -105,6 +113,21 @@ fn remote_files_search_and_diffs_stay_on_the_selected_machine(cx: &mut TestAppCo
     scene.go(Page::Terminal("site/t1".into()));
     scene.frame(500);
     assert!(scene.sees("remote-entry-0") && !scene.sees("remote-line-1"));
+    // Files, Changes, a different terminal, Files, and a return from local.
+    // The global factory cannot keep a Core subscription alive on its own.
+    let active = || {
+        readers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.upgrade().is_some())
+            .count()
+    };
+    assert!(readers.lock().unwrap().len() >= 5);
+    assert_eq!(active(), 1);
+    scene.go(Page::New);
+    scene.frame(240);
+    assert_eq!(active(), 0);
     assert!(scene.asked().iter().all(|r| !matches!(
         r,
         Request::Find { .. } | Request::Grep { .. } | Request::Watch { .. }

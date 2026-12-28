@@ -104,8 +104,7 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
                 cx,
             );
             crate::updates::watch(&mut model, cx);
-            cx.observe_global::<Look>(|model, cx| crate::phone::theme(model, cx))
-                .detach();
+            crate::phone::watch_theme(cx);
             model
         });
         speak(model.read(cx).desk.kept.language.as_deref());

@@ -1,11 +1,13 @@
 //! An existing Core connection owns the machine names. No local lookup of
 //! paths, shell programs or credentials belongs on the remote path.
 pub(super) mod project;
+mod watch;
 use super::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+pub(super) use watch::Watch;
 
-pub(super) fn connections(core: &Core) -> BTreeMap<String, (Value, u64)> {
+pub(super) fn connections(core: &Core) -> BTreeMap<String, String> {
     let list = core.call("machine.list", json!({})).unwrap_or_default();
     let mut connections = BTreeMap::new();
     let mut seen = BTreeSet::new();
@@ -16,12 +18,22 @@ pub(super) fn connections(core: &Core) -> BTreeMap<String, (Value, u64)> {
             connections.remove(name);
             continue;
         }
-        let id = &machine["id"];
-        if (id.as_str().is_some_and(|s| !s.trim().is_empty()) || id.as_u64().is_some())
-            && let Some(since) = machine["since_ms"].as_u64().filter(|n| *n > 0)
+        // Core's since_ms is the start of an outage, absent on a healthy
+        // connection. Its permanent id and selected session identify the
+        // destination. Watch observes interruptions even if that id returns.
+        let Some(id) = machine["id"].as_str().filter(|s| valid(s)) else {
+            continue;
+        };
+        let session = &machine["session"];
+        if !(session.is_null() || session.as_str().is_some_and(valid))
+            || !machine["target"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
         {
-            connections.insert(name.to_owned(), (id.clone(), since));
+            continue;
         }
+        // Do not copy the command or its arguments into the window.
+        connections.insert(name.to_owned(), json!([name, id, session]).to_string());
     }
     connections
 }

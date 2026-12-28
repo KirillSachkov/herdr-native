@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Exercise real SSH transports and Kit's TLS gateway without any network interfaces except loopback."""
+import argparse
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import subprocess as sp
+import sys
+import time
+
+
+def docker(*args, **kwargs):
+    return sp.check_output(["docker", *args], text=True, **kwargs).strip()
+
+
+def main():
+    root = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--companion", type=Path, default=root.parent / "herdr-kit/mobile",
+                        help="read-only Kit mobile sources with dependencies installed")
+    parser.add_argument("--bin", type=Path, default=root / "target/linux",
+                        help="directory with herdr-native-engine built for the Docker host's Linux architecture")
+    args = parser.parse_args()
+    mobile = args.companion.resolve(strict=True)
+    kit = (mobile.parent / "herdr/mods/kit").resolve(strict=True)
+    engine = (args.bin / "herdr-native-engine").resolve(strict=True)
+    with engine.open("rb") as stream:
+        if stream.read(4) != b"\x7fELF":
+            parser.error("Pass --bin with the Linux build")
+    if not (mobile / "node_modules/ws").is_dir():
+        parser.error("Install the companion dependencies first")
+    scripts = root / "scripts/phone"
+    protocol = (root / "crates/talk/src/wire.rs").read_text()
+    version = re.search(r"pub const VERSION: u32 = (\d+)", protocol).group(1)
+    label = "hn-phone-" + secrets.token_hex(8)
+    image = os.environ.get("HERDR_PHONE_SSH_IMAGE")
+    with ExitStack() as cleanup:
+        if not image:
+            image = label + ":local"
+            docker("build", "--quiet", "-t", image, "-f", scripts / "ssh.Dockerfile", scripts)
+            cleanup.callback(docker, "image", "rm", "--no-prune", image)
+        volume = docker("volume", "create")
+        cleanup.callback(docker, "volume", "rm", volume)
+
+        def create(mode):
+            command = [
+                "create", "--pull=never", "--network=none", "--read-only", "--init",
+                "--cpus=1", "--memory=512m", "--name", label + "-" + mode,
+                "--tmpfs", "/tmp:exec,size=96m", "--tmpfs", "/run:size=8m",
+                "-v", volume + ":/bridge", "-v", f"{scripts}:/bench:ro",
+                "-v", f"{mobile}:/mobile:ro", "-v", f"{kit}:/herdr/mods/kit:ro",
+            ]
+            if mode == "desktop":
+                command.extend([
+                    "--user", "node", "--tmpfs", "/home/node:uid=1000,gid=1000,mode=0700",
+                    "-v", f"{engine}:/engine:ro", "-e", "TEST_WIRE=" + version,
+                ])
+            else:
+                command.extend(["--tmpfs", "/var/log/nginx:size=4m"])
+            container = docker(*command, image, "python3", "-B", "/bench/ssh.py", mode)
+            cleanup.callback(docker, "rm", "-f", container)
+            return container
+
+        nodes = [create(role) for role in ("gateway", "desktop")]
+        processes = [sp.Popen(["docker", "start", "-a", node]) for node in nodes]
+        try:
+            deadline = time.monotonic() + 140
+            waiting = dict(zip(processes, nodes))
+            while waiting:
+                for process, node in list(waiting.items()):
+                    if process.poll() is None:
+                        continue
+                    if process.returncode or docker("inspect", "-f", "{{.State.ExitCode}}", node) != "0":
+                        raise RuntimeError("The isolated SSH probe failed")
+                    del waiting[process]
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("The isolated SSH probe did not finish")
+                time.sleep(0.1)
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    main()

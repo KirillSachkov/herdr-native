@@ -73,17 +73,13 @@ pub enum Problem {
     Unsupported,
 }
 
-type Read = dyn Fn(&Target, Option<&str>, &Query) -> Result<Reply, Problem> + Send + Sync;
-struct Reader(Arc<Read>);
+pub type Read = dyn Fn(&Target, Option<&str>, &Query) -> Result<Reply, Problem> + Send + Sync;
+struct Reader(Box<dyn Fn() -> Arc<Read>>);
 impl Global for Reader {}
 
-/// The desktop supplies its Core transport. Without one the panel
-/// continues to show the unavailable state.
-pub fn install(
-    cx: &mut App,
-    read: impl Fn(&Target, Option<&str>, &Query) -> Result<Reply, Problem> + Send + Sync + 'static,
-) {
-    cx.set_global(Reader(Arc::new(read)));
+/// Each panel owns its reader until it or its terminal goes away.
+pub fn install(cx: &mut App, open: impl Fn() -> Arc<Read> + 'static) {
+    cx.set_global(Reader(Box::new(open)));
 }
 
 /// One per Files or Changes tab. Switching away drops even a pending
@@ -110,13 +106,13 @@ impl Slot {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        let reader = cx.try_global::<Reader>()?.0.clone();
         let target = Target::current(model.read(cx))?;
         self.follow(model.read(cx), cx);
         if !feed::places::absolute(&target.folder) || target.folder.chars().any(char::is_control) {
             return None;
         }
         if self.0.is_none() {
+            let reader = (cx.try_global::<Reader>()?.0)();
             self.0 = Some(cx.new(|cx| Browser::new(model, target, tab, reader, window, cx)));
         }
         Some(self.0.clone()?.into_any_element())

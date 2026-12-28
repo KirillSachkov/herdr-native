@@ -189,6 +189,50 @@ class Browser:
         self.call("fill", selector, text)
         self.snap()
 
+    def safe_area(self):
+        # Headless Chromium has no notch. Substitute four nonzero inset
+        # values in the companion's actual padding rule for this layout pass.
+        assert self.js(r"""(() => {
+            const body = Array.from(document.styleSheets).flatMap(s => [...s.cssRules])
+                .find(rule => rule.selectorText === 'body' && rule.cssText.includes('safe-area'));
+            if (!body) return false;
+            const insets = {top:44, right:16, bottom:34, left:16};
+            const saved = body.style.cssText;
+            try {
+                body.style.cssText = saved.replace(/env\(safe-area-inset-(\w+)\)/g, (_,k) => insets[k]+'px');
+                const style = getComputedStyle(document.body);
+                const boxes = Array.from(document.querySelectorAll('button'), b => b.getBoundingClientRect())
+                    .filter(r => r.width && r.height);
+                return style.padding === '44px 16px 34px' && boxes.length >= 4 &&
+                    boxes.every(r => r.top >= 44 && r.bottom <= innerHeight - 34 &&
+                        r.left >= 16 && r.right <= innerWidth - 16 &&
+                        r.width >= 36 && r.height >= 36) &&
+                    boxes.filter(r => r.width >= 44 && r.height >= 44).length > boxes.length / 2;
+            } finally { body.style.cssText = saved; }
+        })()""")
+
+    def palette(self, host, command, base, colour):
+        # Start before the desktop command, including the controller's
+        # 100 ms tick. End on the matching DOM mutation, not the next poll.
+        assert self.js(f"""(() => {{
+            const root = document.documentElement;
+            const start = performance.now();
+            window.mobileLatency = null;
+            const observer = new MutationObserver(() => {{
+                if (root.dataset.theme !== {json.dumps(base)} ||
+                    root.style.getPropertyValue('--chrome') !== {json.dumps(colour)}) return;
+                window.mobileLatency = performance.now() - start;
+                observer.disconnect();
+            }});
+            observer.observe(root, {{attributes:true}});
+            return true;
+        }})()""")
+        host.command(command)
+        self.wait("window.mobileLatency !== null")
+        elapsed = self.js("window.mobileLatency")
+        assert 0 < elapsed < 2000, (command, elapsed)
+        print(f"  desktop {command} applied in {elapsed:.0f} ms", flush=True)
+
     def set_up(self, origin, folder, language, theme):
         init = folder / "camera.js"
         init.write_text((HERE / "camera.js").read_text().replace("LANGUAGE", language))
@@ -203,6 +247,16 @@ class Browser:
         assert self.js("navigator.serviceWorker.ready.then(worker => !!worker.active)")
         self.call("reload")
         self.wait("!!navigator.serviceWorker.controller")
+        # Poison only a disposable local cache with a stale shell. The online
+        # request must replace it before the next offline navigation.
+        assert self.js("""(async () => {
+            const name = (await caches.keys()).find(k => k.startsWith('kit-shell-'));
+            const cache = await caches.open(name);
+            await cache.put('/', new Response('stale'));
+            if (await (await caches.match('/')).text() !== 'stale') return false;
+            const fresh = await (await fetch('/')).text();
+            return fresh.includes('id="login"') && fresh === await (await cache.match('/')).text();
+        })()""")
         self.call("set", "offline", "on")
         try:
             self.call("reload")
@@ -211,10 +265,22 @@ class Browser:
             assert self.js("document.documentElement.scrollWidth <= innerWidth && innerWidth === 390")
             assert self.js("!document.getAnimations().length")
             assert self.js("parseInt(getComputedStyle(document.body).paddingBottom) >= 8")
+            assert self.js("""(async () => {
+                const app = await (await fetch(document.querySelector('[rel=manifest]').href)).json();
+                if (app.display !== 'standalone' || app.start_url !== '/' || app.scope !== '/') return false;
+                for (const n of [192, 512]) {
+                    const icon = app.icons.find(i => i.sizes === n+'x'+n && i.type === 'image/png');
+                    const image = await createImageBitmap(await (await fetch(icon.src)).blob());
+                    if (image.width !== n || image.height !== n) return false;
+                    image.close();
+                }
+                return true;
+            })()""")
+            self.safe_area()
         finally:
             self.call("set", "offline", "off")
         self.wait("navigator.onLine")
-        print("  offline shell with reduced motion at 390 px", flush=True)
+        print("  fresh and offline shell, icons, simulated safe areas and reduced motion at 390 px", flush=True)
         assert self.js("document.documentElement.lang") == language
         assert self.js("document.querySelector('#key').type") == "password"
         self.click("#reveal")
@@ -298,8 +364,9 @@ def smoke(mobile, tmp, env, test, browser, language, theme):
         b.click("#themes .desktop")
         chrome = "document.documentElement.style.getPropertyValue('--chrome')"
         b.wait(chrome + "==='#112233ff'")
-        shop.command("palette")
-        until("desktop palette", lambda: b.js(chrome) == "#223344ff", seconds=2)
+        next_base = "graphite" if theme == "light" else "paper"
+        b.palette(shop, "appearance", next_base, "#112233ff")
+        b.palette(shop, "palette", next_base, "#223344ff")
         b.click("[data-tab=threads]")
         for name, colour in [("Site", "#445566ff"), ("Shop", "#223344ff")]:
             b.choose(name + ", Website review")

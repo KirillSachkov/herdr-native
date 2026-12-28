@@ -18,6 +18,12 @@ use talk::wire::{Request, VERSION};
 
 mod panel;
 
+/// One subscription for the model, independent of the popup and panels.
+pub(crate) fn watch_theme(cx: &mut Context<Model>) {
+    cx.observe_global::<Look>(|model, cx| theme(model, cx))
+        .detach();
+}
+
 pub(crate) fn theme(model: &Model, cx: &gpui::App) {
     let look = Look::of(cx);
     let colors = [
@@ -51,6 +57,56 @@ pub(crate) fn theme(model: &Model, cx: &gpui::App) {
             colors,
         },
     });
+}
+
+#[gpui::test]
+fn a_desktop_appearance_or_colour_edit_reaches_the_phone_once_without_a_timer(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::launch::Host;
+    use gpui::WindowAppearance;
+    use std::{cell::RefCell, rc::Rc};
+
+    cx.update(|cx| {
+        gpui_base::init(cx);
+        Look::light().install(cx);
+    });
+    let updates = Rc::new(RefCell::new(Vec::new()));
+    let out = updates.clone();
+    let model = cx.new(|cx| {
+        let model = Model::new(
+            move |request| {
+                if let Request::PhoneTheme { palette } = request {
+                    out.borrow_mut().push(palette);
+                }
+                1
+            },
+            None,
+            cx,
+        );
+        watch_theme(cx);
+        model
+    });
+    let dark = ().theme(WindowAppearance::Dark);
+    let light = ().theme(WindowAppearance::Light);
+    let custom = Look {
+        side: gpui::rgba(0x12345678).into(),
+        ..light
+    };
+    for look in [dark, light, custom] {
+        cx.update(|cx| look.install(cx));
+        let sent = updates.take();
+        let [palette] = sent.as_slice() else {
+            panic!("expected exactly one immediate palette update")
+        };
+        assert_eq!(palette.dark, look.dark);
+        if look == custom {
+            assert_eq!(palette.colors[0], 0x12345678);
+        }
+    }
+    drop(model);
+    cx.update(|cx| dark.install(cx));
+    assert!(updates.borrow().is_empty());
 }
 
 pub(crate) fn open(model: &Entity<Model>, window: &mut Window, cx: &mut gpui::App) {

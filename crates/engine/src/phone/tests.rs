@@ -724,10 +724,13 @@ async fn phone_in_a_disposable_preview() -> Result<()> {
                 if request.trim() == "exit" {
                     break;
                 }
-                if request.trim() == "palette" {
+                if matches!(request.trim(), "appearance" | "palette") {
                     let palette = c.palette.as_mut().context("test palette")?;
-                    palette.dark = !palette.dark;
-                    palette.colors[0] = 0x223344ff;
+                    if request.trim() == "appearance" {
+                        palette.dark = !palette.dark;
+                    } else {
+                        palette.colors[0] = 0x223344ff;
+                    }
                     tx.send_replace(c.clone());
                     continue;
                 }
