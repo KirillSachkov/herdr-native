@@ -96,6 +96,14 @@ fn export_pages_do_not_move_the_reader_and_an_import_is_local_even_after_restart
     assert_eq!(item(&scene), None);
     scene.asked.take();
     import(&mut scene, &file);
+    // Leaving the live thread stops exactly its subscription. Every other
+    // request still has to pass the offline reader checks below.
+    let stopped = scene
+        .asked
+        .borrow_mut()
+        .extract_if(.., |r| matches!(r, Request::Unwatch {chat} if chat=="live"))
+        .count();
+    assert_eq!(stopped, 1);
     let id = scene.desk(|d| d.open().unwrap().chat.clone());
     assert!(snapshot::is_view(&id));
     assert!(scene.desk(|d| {

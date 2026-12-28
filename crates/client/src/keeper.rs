@@ -66,6 +66,25 @@ impl Client {
         start: impl Fn() -> Result<()> + Send + 'static,
         heard: impl Fn(Word) + Send + 'static,
     ) -> Self {
+        Self::connect(home, start, heard, true)
+    }
+
+    /// The desktop manages its visible subscriptions explicitly. Viewing
+    /// still names the one conversation which owns input and private forms.
+    pub fn window(
+        home: Home,
+        start: impl Fn() -> Result<()> + Send + 'static,
+        heard: impl Fn(Word) + Send + 'static,
+    ) -> Self {
+        Self::connect(home, start, heard, false)
+    }
+
+    fn connect(
+        home: Home,
+        start: impl Fn() -> Result<()> + Send + 'static,
+        heard: impl Fn(Word) + Send + 'static,
+        pause_on_viewing: bool,
+    ) -> Self {
         let (to_keeper, inbox) = mpsc::channel();
         let keeper = Keeper {
             home,
@@ -77,6 +96,7 @@ impl Client {
             created: None,
             probe: u64::MAX,
             watched: BTreeMap::new(),
+            pause_on_viewing,
             number: 0,
             here: false,
             retry: RETRY,
@@ -104,9 +124,7 @@ impl Drop for Client {
     }
 }
 
-/// A window caches measured feeds and their anchors. Only its foreground
-/// conversation needs deltas. A client without a window can still follow
-/// several agents at once by never sending Viewing.
+/// A subscription and its anchor, retained across connections.
 #[derive(Default)]
 struct Follow {
     /// Renew the same subscription until its owner explicitly replaces it.
@@ -140,6 +158,7 @@ struct Keeper {
     created: Option<String>,
     probe: u64,
     watched: BTreeMap<String, Follow>,
+    pause_on_viewing: bool,
     /// Of the connection, for the late words of the one before.
     number: u64,
     /// It has said something: one that is just ending can still be connected to.
@@ -269,7 +288,7 @@ impl Keeper {
     fn remember(&mut self, call: Call, start: Instant) -> Vec<u8> {
         let mut changes = Vec::new();
         match &call.request {
-            Request::Viewing { chat } => {
+            Request::Viewing { chat } if self.pause_on_viewing => {
                 for (id, follow) in &mut self.watched {
                     let pause = chat.as_ref() != Some(id);
                     if follow.paused != pause {
@@ -344,22 +363,35 @@ impl Keeper {
                 }
             };
         }
-        if let News::Chat { chat, head, .. } = &news
-            && let Some(ticket) = head.watch
-            && self.watched.get(chat).is_some_and(|f| f.ticket != ticket)
-        {
-            // A late first page cannot change the point we resume from.
-            return true;
-        }
-        if let News::Chat { chat, start, .. } | News::Older { chat, start, .. } = &news
-            && let Some(place) = self.watched.get_mut(chat)
-        {
-            place.start = Some(*start);
-        }
-        if let News::Counted { chat, added } = &news
-            && let Some(place) = self.watched.get_mut(chat).and_then(|w| w.start.as_mut())
-        {
-            *place = place.saturating_add(*added);
+        match &news {
+            News::Chat {
+                chat, start, head, ..
+            } => {
+                let Some(follow) = self.watched.get_mut(chat).filter(|f| !f.paused) else {
+                    return true;
+                };
+                if head.watch.is_some_and(|ticket| ticket != follow.ticket) {
+                    // A late first page cannot change the point we resume from.
+                    return true;
+                }
+                follow.start = Some(*start);
+            }
+            News::Update { chat, .. } | News::Counted { chat, .. }
+                if self.watched.get(chat).is_none_or(|f| f.paused) =>
+            {
+                return true;
+            }
+            News::Counted { chat, added } => {
+                if let Some(place) = self.watched.get_mut(chat).and_then(|w| w.start.as_mut()) {
+                    *place = place.saturating_add(*added);
+                }
+            }
+            News::Older { chat, start, .. } => {
+                if let Some(place) = self.watched.get_mut(chat).filter(|f| !f.paused) {
+                    place.start = Some(*start);
+                }
+            }
+            _ => {}
         }
         let News::Reply { to, error } = news else {
             (self.heard)(Word::News(news));

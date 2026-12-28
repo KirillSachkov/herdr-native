@@ -62,6 +62,7 @@ const ANSWERS: usize = 8;
 struct Opening {
     ticket: u64,
     deadline: Option<Task<()>>,
+    retry: bool,
 }
 
 /// A delayed row must not bring a closed chat back or overwrite a later
@@ -285,10 +286,13 @@ pub struct Model {
     positions: reading::Positions,
     /// Followed, but not told of yet.
     coming: Vec<String>,
+    /// Based on the space left after the sidebar and the right panel.
+    pub(crate) two_columns: bool,
     opening: BTreeMap<String, Opening>,
     edits: BTreeMap<String, Vec<Edit>>,
     /// The window is the one the person works in.
     pub(crate) front: bool,
+    pub(crate) file_edits: Rc<std::cell::RefCell<crate::files::Edits>>,
     file: Option<PathBuf>,
     saves: Option<Task<()>>,
     pub(crate) save_error: Option<String>,
@@ -488,9 +492,15 @@ impl Model {
             open: vec![],
             positions: Default::default(),
             coming: vec![],
+            two_columns: true,
             opening: BTreeMap::new(),
             edits: BTreeMap::new(),
             front: true,
+            file_edits: Rc::new(std::cell::RefCell::new(crate::files::Edits::new(
+                file.as_deref()
+                    .and_then(Path::parent)
+                    .map(|p| p.join("edits")),
+            ))),
             file,
             saves: None,
             save_error: None,
@@ -699,8 +709,7 @@ impl Model {
                 // Words of an answer are the feed's own affair, and those of a
                 // thread that is not on the screen are nobody's: no frame for them.
                 Word::News(News::Update { chat, update }) => {
-                    update.head.is_some()
-                        && (self.desk.page.chat() == Some(chat) || self.desk.paired(chat))
+                    update.head.is_some() && self.visible_chat(chat)
                 }
                 Word::News(
                     News::Reply { error: None, .. }
@@ -722,10 +731,8 @@ impl Model {
                         Asked::History(..) => false,
                         _ => true,
                     });
-                    for chat in self.coming.clone() {
-                        if let Some(opening) = self.opening.get(&chat) {
-                            self.wait_for_snapshot(chat, opening.ticket, cx);
-                        }
+                    for (chat, opening) in std::mem::take(&mut self.opening) {
+                        self.wait_for_snapshot(chat, opening.ticket, cx);
                     }
                     self.find_consoles(true, cx);
                     // A replacement connection alone also ends any outstanding
@@ -884,9 +891,11 @@ impl Model {
                     }
                 }
                 let page = self.desk.page.clone();
+                let paired = self.desk.pair.is_some();
                 self.open.retain(|o| !gone.contains(&o.chat));
                 self.coming.retain(|c| !gone.contains(c));
-                self.opening.retain(|chat, _| !gone.contains(chat));
+                // Leave subscriptions in place until follow can retire
+                // them in the keeper as well as in this window.
                 self.edits.retain(|chat, _| !gone.contains(chat));
                 let successor = self.waiting_handoff.as_ref().and_then(|(source, at)| {
                     rows.iter()
@@ -925,8 +934,15 @@ impl Model {
                 }
                 match self.desk.page != page {
                     true => self.turned(cx),
-                    // The checkout of the thread may have become known.
-                    false => self.look_beside(cx),
+                    false => {
+                        // A remote close or the new list after reconnect can
+                        // remove just the inactive column.
+                        if paired && self.desk.pair.is_none() {
+                            self.follow(cx);
+                        }
+                        // The checkout of the thread may have become known.
+                        self.look_beside(cx);
+                    }
                 }
                 self.follow_rewind(cx);
             }
@@ -975,6 +991,7 @@ impl Model {
                 // an explicit unwatch alone retires this ticket.
                 if let Some(opening) = self.opening.get_mut(&chat) {
                     opening.deadline = None;
+                    opening.retry = false;
                 }
                 self.cancel_recall(&chat);
                 self.opened(chat, start, items, *head, cx)
@@ -1277,13 +1294,14 @@ impl Model {
                     }
                     Some(Asked::Watch(_) | Asked::Unwatch) => {
                         if let Some(Asked::Watch(chat)) = self.asked.remove(&to)
-                            && self.desk.page.chat() == Some(&chat)
-                            && self.coming.contains(&chat)
                             && let Some(opening) = self.opening.get_mut(&chat)
                             && opening.ticket == to
                         {
                             opening.deadline = None;
-                            self.failure(words.into(), cx);
+                            opening.retry = true;
+                            if self.desk.page.chat() == Some(&chat) {
+                                self.failure(words.into(), cx);
+                            }
                         }
                     }
                     Some(Asked::Rename) => {
@@ -1558,7 +1576,9 @@ impl Model {
             }
             Some(Asked::Copy { chat, of, question }) => {
                 self.coming.retain(|c| *c != chat);
-                self.opening.remove(&chat);
+                if self.opening.contains_key(&chat) {
+                    self.unwatch(chat.clone());
+                }
                 if self.desk.page.chat() == Some(&chat) {
                     self.go(Page::Chat(of.clone()), cx);
                 }
@@ -1708,6 +1728,7 @@ impl Model {
             return;
         }
         self.coming.retain(|c| *c != chat);
+        let visible = self.visible_chat(&chat);
 
         if let Some(old) = self.open.iter_mut().find(|o| o.chat == chat) {
             let rows = old.feed.read(cx).latest();
@@ -1728,7 +1749,7 @@ impl Model {
                     }
                 });
                 old.set_head(head);
-                if self.desk.page.chat() == Some(&chat) {
+                if visible {
                     old.feed.update(cx, |feed, cx| feed.ready_prompts(cx));
                 }
                 self.speakers(cx);
@@ -1763,6 +1784,8 @@ impl Model {
         if let Some(mark) = self.positions.take(row) {
             feed.update(cx, |feed, cx| feed.restore_reading(mark, cx));
         }
+        let visible = self.visible_chat(&chat);
+        feed.update(cx, |feed, cx| feed.on_screen(visible, cx));
         let open = Open {
             chat,
             head,
@@ -1779,9 +1802,6 @@ impl Model {
         }
         self.keep_few(cx);
         self.speakers(cx);
-        if let Some(open) = self.here() {
-            open.feed.update(cx, |feed, cx| feed.ready_prompts(cx));
-        }
     }
 
     pub(crate) fn toggle_math(&mut self, cx: &mut Context<Self>) {
@@ -1837,9 +1857,14 @@ impl Model {
     }
 
     fn pressed(&mut self, chat: &str, event: &FeedEvent, cx: &mut Context<Self>) {
-        // The retiring page may still be visible while the next one is loading.
+        // A visible second column can read and scroll, but only the selected
+        // column can change the field, clipboard or active conversation.
         if self.desk.page.chat() != Some(chat)
-            && !matches!(event,FeedEvent::History(_) if self.open.iter().any(|o|o.chat==chat))
+            && !(self.visible_chat(chat)
+                && matches!(
+                    event,
+                    FeedEvent::History(_) | FeedEvent::Outline(_) | FeedEvent::Older
+                ))
         {
             return;
         }
@@ -2381,9 +2406,25 @@ impl Model {
 
     pub(crate) fn single(&mut self, cx: &mut Context<Self>) {
         if self.desk.pair.take().is_some() {
+            self.follow(cx);
             cx.emit(Happened::Field);
             cx.notify();
         }
+    }
+
+    pub(crate) fn fit_columns(&mut self, both: bool, cx: &mut Context<Self>) {
+        if self.two_columns != both {
+            self.two_columns = both;
+            if self.desk.pair.is_some() {
+                self.follow(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn visible_chat(&self, chat: &str) -> bool {
+        self.desk.page.chat() == Some(chat)
+            || self.two_columns && self.desk.beside().is_some_and(|(r, _)| r.chat == chat)
     }
 
     /// The conversations that are held ready.
@@ -2561,9 +2602,10 @@ impl Model {
         self.announce_page();
         self.branches(false, cx);
         self.stop_seeking(cx);
-        for open in &self.open {
-            let active = self.desk.page.chat() == Some(&open.chat);
-            open.feed.update(cx, |feed, cx| feed.on_screen(active, cx));
+        // F6 leaves the previous feed on screen, but its floating search
+        // belongs only to the column that owns the keyboard.
+        if let Some(other) = self.other() {
+            other.feed.update(cx, |feed, cx| feed.dismiss_prompts(cx));
         }
         for chat in self.desk.sweep() {
             self.positions.forget(&chat);
@@ -2583,16 +2625,29 @@ impl Model {
         cx.notify();
     }
 
-    /// Asks the engine to tell of the chat on the screen.
+    /// Keep a measured feed when hiding it, but only subscribe to the
+    /// conversations we can actually draw. Changing focus alone does neither.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        // Skip a page passed on the way. It must not stay subscribed or
-        // displace one of the conversations that were actually visited.
-        for waiting in std::mem::take(&mut self.coming) {
-            if self.desk.page.chat() == Some(&waiting) || self.keep(&waiting) {
-                self.coming.push(waiting);
-            } else {
-                self.unwatch(waiting);
-            }
+        let hidden: Vec<_> = self
+            .opening
+            .keys()
+            .filter(|chat| !self.visible_chat(chat))
+            .cloned()
+            .collect();
+        for chat in hidden {
+            self.unwatch(chat);
+        }
+        for open in &self.open {
+            let visible = self.visible_chat(&open.chat);
+            open.feed.update(cx, |feed, cx| feed.on_screen(visible, cx));
+        }
+        let here = self.desk.page.chat();
+        self.coming
+            .retain(|c| here == Some(c) || self.two_columns && self.desk.paired(c));
+        if self.two_columns
+            && let Some((other, _)) = self.desk.beside()
+        {
+            self.follow_chat(other.chat.clone(), cx);
         }
         let Some(chat) = self.desk.page.chat().map(str::to_owned) else {
             return;
@@ -2605,18 +2660,31 @@ impl Model {
             // Keep the measured list and its exact reading position in
             // the eight most recently used conversations.
             self.open.push(open);
-        } else if !self.coming.contains(&chat) {
+        }
+        self.follow_chat(chat, cx);
+    }
+
+    fn follow_chat(&mut self, chat: String, cx: &mut Context<Self>) {
+        let cached = self.open.iter().any(|o| o.chat == chat);
+        if !cached && !self.coming.contains(&chat) {
             self.coming.push(chat.clone());
             if snapshot::is_view(&chat) {
-                self.load_view(chat, cx);
-            } else {
-                self.watch(chat, cx);
+                return self.load_view(chat, cx);
             }
+        }
+        if !snapshot::is_view(&chat) && !self.opening.contains_key(&chat) {
+            self.watch(chat, cx);
         }
     }
 
     fn watch(&mut self, chat: String, cx: &mut Context<Self>) {
-        let ticket = (self.ask)(Request::Watch { chat: chat.clone() });
+        let ticket = (self.ask)(match self.open.iter().find(|o| o.chat == chat) {
+            Some(open) => Request::WatchFrom {
+                chat: chat.clone(),
+                start: open.feed.read(cx).latest().start(),
+            },
+            None => Request::Watch { chat: chat.clone() },
+        });
         self.asked.insert(ticket, Asked::Watch(chat.clone()));
         self.wait_for_snapshot(chat, ticket, cx);
     }
@@ -2632,6 +2700,7 @@ impl Model {
                     && opening.ticket == ticket
                 {
                     opening.deadline = None;
+                    opening.retry = true;
                     cx.notify();
                 }
             });
@@ -2641,22 +2710,22 @@ impl Model {
             Opening {
                 ticket,
                 deadline: Some(deadline),
+                retry: false,
             },
         );
     }
 
-    pub(crate) fn retry_opening(&self) -> Option<&str> {
-        let chat = self.desk.page.chat()?;
-        (self.here().is_none() && self.opening.get(chat)?.deadline.is_none()).then_some(chat)
+    pub(crate) fn retry_opening(&self, chat: &str) -> bool {
+        self.desk.engine == Engine::Here && self.opening.get(chat).is_some_and(|o| o.retry)
     }
 
-    pub(crate) fn retry_watch(&mut self, cx: &mut Context<Self>) {
-        let Some(chat) = self.retry_opening().map(str::to_owned) else {
+    pub(crate) fn retry_watch(&mut self, chat: &str, cx: &mut Context<Self>) {
+        if !self.retry_opening(chat) {
             return;
-        };
+        }
         // A late refusal still belongs to the old Watch. Only the
         // current ticket can change the page or its retry control.
-        self.watch(chat, cx);
+        self.watch(chat.into(), cx);
         cx.notify();
     }
 
@@ -2700,11 +2769,11 @@ impl Model {
             {
                 self.positions.save(row, mark);
             }
-            self.unwatch(old.chat);
         }
     }
 
     pub fn in_front(&mut self, front: bool, cx: &mut Context<Self>) {
+        self.windows.activation(front, cx);
         if self.front != front {
             self.front = front;
             self.look_beside(cx);

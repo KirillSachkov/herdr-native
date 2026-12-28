@@ -47,6 +47,7 @@ impl Boundary {
 
 impl Feed {
     pub(in crate::view) fn read_through(&mut self) {
+        self.history.returning = false;
         self.history.news = false;
         self.history.unread = None;
     }
@@ -62,7 +63,7 @@ impl Feed {
             self.read_through();
         }
         if self.page.is_some()
-            || (following && self.on_screen)
+            || (following && self.on_screen && (live || !self.history.returning))
             || (update.items.is_empty() && update.grown.is_empty())
         {
             return;

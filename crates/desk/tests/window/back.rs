@@ -81,12 +81,14 @@ impl Scene {
                 of,
                 before: cut,
             },
+            Request::Unwatch { chat: hidden },
             Request::Watch { chat: watched },
         ] = &asked[..]
         else {
             panic!("{asked:#?}");
         };
         assert_eq!((of.as_str(), cut.as_deref(), watched), ("a", before, chat));
+        assert_eq!(hidden, of);
         assert_eq!(self.desk(|d| d.page.clone()), Page::Chat(chat.clone()));
         chat.clone()
     }
@@ -374,7 +376,16 @@ fn a_copy_ends_with_the_answer_it_was_made_under(cx: &mut TestAppContext) {
     assert!(row.copy && row.title == Title::Words("thread a".into()));
     // Nobody wrote a word: it is gone with a look at another thread.
     scene.go(Page::Chat("a".into()));
-    assert_eq!(scene.asked(), [Request::Close { chat: copy.clone() }]);
+    assert_eq!(
+        scene.asked(),
+        [
+            Request::Close { chat: copy.clone() },
+            Request::WatchFrom {
+                chat: "a".into(),
+                start: 0
+            }
+        ]
+    );
     assert_eq!(scene.desk(|d| d.rows().len()), 1);
     // The agent may finish making the session before the engine sees Close.
     scene.rows(
@@ -393,7 +404,16 @@ fn a_copy_ends_with_the_answer_it_was_made_under(cx: &mut TestAppContext) {
     let copy = scene.copied(None);
     scene.write("words");
     scene.go(Page::Chat("a".into()));
-    assert_eq!(scene.asked(), [Request::Unwatch { chat: copy.clone() }]);
+    assert_eq!(
+        scene.asked(),
+        [
+            Request::Unwatch { chat: copy.clone() },
+            Request::WatchFrom {
+                chat: "a".into(),
+                start: 0
+            }
+        ]
+    );
     assert_eq!(scene.desk(|d| d.rows().len()), 2);
     // Closed by the person, it does not come back.
     scene.go(Page::Chat(copy.clone()));

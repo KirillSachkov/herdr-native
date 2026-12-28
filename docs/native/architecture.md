@@ -178,7 +178,7 @@ Not there yet, and how each is meant to be done:
 
 - `Desk` (`desk.rs`), pure: the list, the page on the screen, drafts, what was chosen for each agent, what a press of the round button means.
 - `Model` (`model.rs`): hears the client, keeps the last eight conversations alive so that a switch back is instant, turns a wish into requests. All that outlives a restart of the window – the page, drafts, choices, folders – is in `window.json` of the app's home, written 400 ms after the last change.
-- The client remembers the start offset of each measured feed. A window's `Viewing` message suspends the watches on other conversations. Selecting one again requests a bounded tail at its old position. The client also observes that distinction when reconnecting. Clients that never announce a selection can watch several chats at once. The feed releases its clock task on departure or completion of the last job.
+- `Client::window` watches the visible conversations. The window sends `Unwatch` when a column disappears and requests a bounded `WatchFrom` at the cached offset when it returns. A new ticket retires requests for the earlier view. The keeper restores the visible subscriptions on reconnect. `Viewing` identifies the one conversation that owns input and private forms. For other clients it still suspends the remaining watches. A hidden feed or a completed job releases its clock.
 - A pending page that loses to another click releases its watch immediately. A page sending or editing stays in memory. An edit keeps its target and attachments apart from any regular draft. An earlier refusal returns behind an edit already under the cursor. An ordinary refusal restores the original words before later typing.
 - What the list draws is worked out without a window: `projects.rs` which projects there are, their order, letters and colours; `shape.rs` the look of the list with its seven ready ones and what each setting does; `list.rs` turns rows, projects, folds and the look into lines. `Drawn::order` is the order the keys go by, so they follow what is seen.
 - `desk/index.rs` indexes the ordered chat rows by thread and, on demand, by agent and session. A change to one rank moves just that row and repairs the intervening positions. `side/prepared.rs` shares the project groups, marks, keyboard order and virtual row identities across scroll and hover frames. A title, a visible status message, a footer plan or an attached menu can change without regrouping. An unrelated context update reuses the GPUI scene, unless accessibility or a full window refresh needs it rebuilt.
@@ -197,7 +197,15 @@ The inbox uses the same rows and virtual list as the sidebar. It includes childr
 
 Opening a conversation beside the current one keeps both subscriptions. Each feed owns its scroll and draft. A click, F6 or a file drop transfers the single active composer and panel target. Scrolling alone leaves focus where it was. A form survives switching only while the same question and turn are still open. Narrow windows temporarily show the active conversation. Neither this pairing nor the inbox replaces saved layout settings.
 
+The first snapshot after a return can set a reading boundary at the start of new text. A cached feed keeps its existing text through a lost read. Retry in either column replaces only that watch. A change of input focus closes the prompt search in the previous column and keeps its feed live. A focused window suppresses notices for its visible conversations and their children. The main window handles notification delivery for all windows, including removing an earlier notice on focus.
+
 The optional `Head.queue_paused` distinguishes a stopped queue from one waiting for the current turn. A final reply from a terminal cannot resume a refused send. The first queued message explains the current reason for waiting.
+
+### File drafts in separate windows
+
+Each thread window reads the profile to validate its repository group. The main window alone saves `window.json`. Its existing file drafts keep their format in `edits/`. A separate window stores its own edit there in an envelope with the thread ID and creation time. A digest of that pair and the full path names the file. The editor checks the owner and filename on recovery. Opening the same document in both windows keeps each text and its original disk version.
+
+Closing an editor flushes pending drafts. Completion of a background save can retire only the submitted version. The restore and rewind dialogs check edits in open and closed windows. A conflict names the thread and path. Reopen that thread in its own window to save or discard the text.
 
 ### Beside the conversation
 

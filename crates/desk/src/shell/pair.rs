@@ -13,25 +13,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let wide = width >= 2. * crate::panel::TALK;
-        let model = self.model.read(cx);
-        let other = model.other().filter(|_| wide).map(|o| o.feed.clone());
-        // The narrow layout only paints one conversation. The other should
-        // neither run a clock nor request history until it is visible again.
-        if self.second.as_ref().and_then(WeakEntity::upgrade) != other {
-            if let Some(old) = self.second.take().and_then(|feed| feed.upgrade())
-                && model.here().is_none_or(|o| o.feed != old)
-            {
-                old.update(cx, |feed, cx| feed.on_screen(false, cx));
-            }
-            if let Some(feed) = &other {
-                feed.update(cx, |feed, cx| feed.on_screen(true, cx));
-                self.second = Some(feed.downgrade());
-                // This feed already occupies the other column. Do not mount
-                // it a second time as a placeholder during an opening.
-                if self.last.as_ref().is_some_and(|last| last == feed) {
-                    self.last = None;
-                }
-            }
+        if self.model.read(cx).two_columns != wide {
+            self.model
+                .update(cx, |model, cx| model.fit_columns(wide, cx));
         }
         let model = self.model.read(cx);
         let (Some((row, left)), Some(active)) = (model.desk.beside(), model.desk.open()) else {
@@ -39,6 +23,13 @@ impl Shell {
         };
         if !wide {
             return self.page(look, window, shift, cx);
+        }
+        let other = model.other().map(|o| o.feed.clone());
+        // Do not mount this column twice as a placeholder during an opening.
+        if let Some(feed) = &other
+            && self.last.as_ref().is_some_and(|last| last == feed)
+        {
+            self.last = None;
         }
         let active = column(active, true, look);
         let other = self.reading(row, other, look, cx);
@@ -140,7 +131,7 @@ impl Shell {
                     }
                 });
             }));
-        column(row, false, look)
+        let pane = column(row, false, look)
             .child(div().flex_1().min_h_0().w_full().child(view))
             .when(!detail.is_empty(), |d| {
                 d.child(
@@ -159,7 +150,21 @@ impl Shell {
                         .child(detail),
                 )
             })
-            .child(activate)
+            .child(activate);
+        let Some(retry) = self.retry_button(&row.chat, look, cx) else {
+            return pane.into_any_element();
+        };
+        // Keep retry outside the first-click overlay. It requests a fresh
+        // page without switching the field to this conversation.
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(look.back)
+            .child(pane.min_h_0())
+            .child(retry)
             .into_any_element()
     }
 }

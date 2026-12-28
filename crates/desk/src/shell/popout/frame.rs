@@ -17,7 +17,12 @@ impl Model {
         };
         let mut line = menu::Line::pick(label, false, menu::Do::ThreadWindow(chat.into()))
             .with("external-link");
-        if self.desk.kept.window_drafts.contains_key(chat) {
+        if self.desk.kept.window_drafts.contains_key(chat)
+            || self
+                .desk
+                .row(chat)
+                .is_some_and(|row| self.file_edits.borrow().has_separate(chat, row.opened))
+        {
             line = line.tail(tr::DRAFT.get());
         }
         Some(line)
@@ -43,10 +48,13 @@ impl Shell {
             return;
         };
         let chat = owner.chat.clone();
+        let opened = owner.opened;
         let mut title = None;
         cx.observe_in(model, window, move |_, m, window, cx| {
             let m = m.read(cx);
-            if m.desk.page.chat() != Some(chat.as_str()) {
+            if m.desk.page.chat() != Some(chat.as_str())
+                || m.desk.open().is_some_and(|r| r.opened != opened)
+            {
                 // The engine closed the only thread this window can own.
                 // Never let an adjacent row inherit its editor.
                 window.remove_window();

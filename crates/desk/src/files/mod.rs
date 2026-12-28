@@ -15,6 +15,7 @@ mod tree;
 mod view;
 
 use crate::panel::Tab;
+pub(crate) use edits::Edits;
 use feed::lang::book as tr;
 use feed::look::{Look, SMALL};
 use gpui::prelude::*;

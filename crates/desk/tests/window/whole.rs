@@ -5,6 +5,7 @@ mod commands;
 mod queue;
 mod rewind;
 mod switching;
+mod visible;
 
 #[path = "../../../engine/tests/whole/rig.rs"]
 #[allow(dead_code)]
@@ -30,7 +31,7 @@ impl Real {
         start: impl Fn() -> anyhow::Result<()> + Send + 'static,
     ) -> Self {
         let (heard, words) = channel();
-        let client = Rc::new(Client::new(rig.home(), start, move |word| {
+        let client = Rc::new(Client::window(rig.home(), start, move |word| {
             _ = heard.send(word)
         }));
         cx.update(|cx| {

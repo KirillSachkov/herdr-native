@@ -11,7 +11,6 @@ use gpui::{
     AppContext, Bounds, TitlebarOptions, WindowAppearance, WindowBounds, WindowDecorations,
     WindowOptions, point, px, size,
 };
-use std::sync::Arc;
 
 /// Its own, so that no system mixes it up with Herdr.
 const ID: &str = "dev.herdr-native.desk";
@@ -86,6 +85,22 @@ pub fn engine_path() -> std::io::Result<std::path::PathBuf> {
     )))
 }
 
+impl Model {
+    /// The main desktop profile owns the window settings, file drafts and
+    /// the connections of separate thread windows.
+    pub fn desktop(
+        client: Client,
+        home: &Home,
+        initial: impl FnOnce() -> crate::Kept,
+        cx: &mut gpui::Context<Self>,
+    ) -> Self {
+        let file = Some(home.path().join("window.json"));
+        let mut model = Self::with_initial(move |request| client.ask(request), file, initial, cx);
+        model.windows.enable(home.clone());
+        model
+    }
+}
+
 pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result<()> {
     let host = std::rc::Rc::new(host);
     let home = Home::find()?;
@@ -101,9 +116,9 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
         }
     };
     // Before the window: the engine answers while the window is made.
-    let client = Arc::new(Client::new(home.clone(), start, move |word| {
+    let client = Client::window(home.clone(), start, move |word| {
         let _ = heard.send_blocking(word);
-    }));
+    });
     speak(None);
     let trace = std::env::var_os("HERDR_NATIVE_DRAWN").is_some();
     if trace {
@@ -129,15 +144,8 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
                 if Look::of(cx).dark { "dark" } else { "light" }
             );
         }
-        let file = Some(home.path().join("window.json"));
         let model = cx.new(|cx| {
-            let mut model = Model::with_initial(
-                move |request| client.ask(request),
-                file,
-                || host.initial(),
-                cx,
-            );
-            model.windows.enable(home.clone());
+            let mut model = Model::desktop(client, &home, || host.initial(), cx);
             crate::updates::watch(&mut model, cx);
             model
         });

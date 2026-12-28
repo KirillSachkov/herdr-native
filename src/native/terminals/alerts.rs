@@ -356,6 +356,11 @@ mod tests {
         let window = cx.add_window(|w, cx| {
             let mut s = desk::Shell::new(model.clone(), w, cx);
             listen(&panel, delivery, w, cx);
+            s.install_guests(
+                vec![super::super::tab()],
+                Box::new(|_, _, _| Err("no live terminal in notification tests".into())),
+                cx,
+            );
             let center = cx.new(|cx| center::Center::new(panel.clone(), model.clone(), cx));
             s.console = Some(center.into());
             panel.update(cx, |p, cx| {
@@ -445,16 +450,17 @@ mod tests {
                     row.title =
                         serde_json::from_value(json!({"words":"Private first line: /shop/secret"}))
                             .unwrap();
-                    let alert = desk::ChatAlert::from_row(&row);
-                    m.desk.rows_came(vec![row], &[]);
-                    cx.notify();
-                    if status == AgentStatus::Blocked {
-                        cx.emit(desk::Happened::Attention("blocked", alert));
-                    }
+                    let rows = serde_json::from_value(json!({
+                        "is": "rows", "revision": [0, 0], "rows": [row]
+                    }))
+                    .unwrap();
+                    m.hear([client::Word::News(rows)], cx);
                 })
             });
             cx.run_until_parked();
         };
+        post(1, AgentStatus::Working, cx);
+        assert!(cx.delivered_system_notifications().is_empty());
         post(1, AgentStatus::Blocked, cx);
         let all = cx.delivered_system_notifications();
         assert_eq!(all.len(), 1);

@@ -72,10 +72,17 @@ impl Model {
     }
 
     pub(super) fn quiet_or_visible(&self, row: &Row) -> bool {
-        let visible = |chat: &str| self.desk.page.chat() == Some(chat) || self.desk.paired(chat);
+        let visible = |chat: &str, opened: Option<Time>| {
+            self.front && self.visible_chat(chat)
+                || opened.is_some_and(|at| self.windows.visible(chat, at))
+        };
         snapshot::is_view(&row.chat)
             || self.desk.is_quiet(row)
-            || self.front && (visible(&row.chat) || row.parent.as_deref().is_some_and(visible))
+            || visible(&row.chat, Some(row.opened))
+            || row
+                .parent
+                .as_deref()
+                .is_some_and(|id| visible(id, self.desk.row(id).map(|p| p.opened)))
             || row.session.is_some()
                 && self
                     .desk

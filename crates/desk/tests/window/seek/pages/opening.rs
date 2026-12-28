@@ -226,6 +226,62 @@ fn retrying_after_reconnect_retires_the_automatic_watch(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn retrying_a_cached_page_keeps_its_text_and_ignores_retired_watches(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let first = scene.watch.get();
+    scene.write("draft");
+    let feed = scene.model(|m| m.here().unwrap().feed.clone());
+    scene.press("row-b");
+    scene.tell("b", Head::default());
+    scene.press("row-a");
+    let resume = scene.watch.get();
+    assert_ne!(resume, first);
+    scene.frame(10_000);
+    assert!(scene.sees("history-read"));
+    assert!(scene.sees("message-menu-0"));
+    scene.press("history-read");
+    let retry = scene.watch.get();
+    assert_ne!(retry, resume);
+    for late in [first, resume] {
+        scene.tell(
+            "a",
+            Head {
+                watch: Some(late),
+                status: Status::Working,
+                ..Head::default()
+            },
+        );
+    }
+    assert!(scene.sees("message-menu-0"));
+    assert_eq!(scene.model(|m| m.here().unwrap().feed.clone()), feed);
+    assert_eq!(scene.field(), "draft");
+    scene.hear(vec![Word::Away("offline".into()), Word::Here]);
+    scene.frame(10_000);
+    assert!(scene.sees("history-read"));
+    scene.press("history-read");
+    let newest = scene.watch.get();
+    assert_ne!(newest, retry);
+    scene.tell(
+        "a",
+        Head {
+            watch: Some(newest),
+            ..Head::default()
+        },
+    );
+    scene.tell(
+        "a",
+        Head {
+            watch: Some(retry),
+            status: Status::Working,
+            ..Head::default()
+        },
+    );
+    assert_eq!(scene.model(|m| m.here().unwrap().head.status), Status::Idle);
+    assert!(!scene.sees("history-read"));
+    assert_eq!(scene.field(), "draft");
+}
+
+#[gpui::test]
 fn a_silent_initial_watch_can_be_retried_even_after_a_positive_reply(cx: &mut TestAppContext) {
     for accepted in [true, false] {
         let mut scene = Scene::three(cx);
@@ -271,6 +327,13 @@ fn a_silent_initial_watch_can_be_retried_even_after_a_positive_reply(cx: &mut Te
         scene.tell("c", Head::default());
         scene.press("row-b");
         assert_eq!(scene.field(), "draft");
+        scene.tell(
+            "b",
+            Head {
+                watch: Some(scene.watch.get()),
+                ..Head::default()
+            },
+        );
         scene.frame(10_000);
         assert!(!scene.sees("history-read"));
     }

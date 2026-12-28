@@ -204,7 +204,7 @@ impl Scene {
                 move |r| {
                     let id = next.get() + 1;
                     next.set(id);
-                    if matches!(r, Request::Watch { .. }) {
+                    if matches!(r, Request::Watch { .. } | Request::WatchFrom { .. }) {
                         followed.set(id);
                     }
                     if matches!(r, Request::Ahead { .. }) {
@@ -1288,15 +1288,16 @@ fn the_eight_cached_feeds_skip_one_with_a_send_in_flight(cx: &mut TestAppContext
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(removed, ["b"]);
+    assert_eq!(removed, names[..8]);
     scene.go(Page::Chat("a".into()));
     assert_eq!(scene.model(|m| m.here().unwrap().feed.entity_id()), initial);
-    assert!(
-        !scene
-            .asked()
-            .iter()
-            .any(|r| matches!(r, Request::Watch { .. }))
-    );
+    assert!(scene.asked().contains(&Request::WatchFrom {
+        chat: "a".into(),
+        start: 0
+    }));
+    scene.go(Page::Chat("b".into()));
+    assert!(scene.model(|m| m.here().is_none()));
+    assert!(scene.asked().contains(&Request::Watch { chat: "b".into() }));
 }
 
 #[gpui::test]

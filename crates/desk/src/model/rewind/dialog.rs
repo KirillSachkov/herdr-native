@@ -21,8 +21,10 @@ impl Dialog {
         }
         if !self.source.current(model.read(cx), cx) {
             self.step = Step::Failed(tr::REWIND_UNAVAILABLE.get().into());
-        } else if FilesView::review_conflict(&self.source.root, &plan.files, cx) {
-            plan.dirty = true;
+        } else if let Some(warning) =
+            FilesView::review_conflict(&model.read(cx).desk, &self.source.root, &plan.files, cx)
+        {
+            plan.dirty = Some(warning);
         } else if let Some(token) = plan.token.take() {
             let copy = new_id();
             let ticket = model.update(cx, |m, _| {
@@ -114,8 +116,8 @@ impl Render for Dialog {
             Step::Preview(plan) => {
                 if !model.read(cx).can_rewind(&self.source.chat) {
                     Some(tr::REWIND_UNAVAILABLE.get().into())
-                } else if plan.dirty {
-                    Some(tr::SAVE_EDITS_BEFORE_RESTORE.get().into())
+                } else if let Some(warning) = &plan.dirty {
+                    Some(warning.clone())
                 } else if !plan.allowed() {
                     Some(tr::REWIND_BLOCKED.get().into())
                 } else {

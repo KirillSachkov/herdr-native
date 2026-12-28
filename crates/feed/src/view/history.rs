@@ -52,6 +52,8 @@ pub(super) struct History {
     retry: Option<Cursor>,
     pub(super) resume: Option<ReadingMark>,
     pub news: bool,
+    /// The next tail snapshot can contain words written while unsubscribed.
+    pub returning: bool,
     unread: Option<unread::Boundary>,
     divider: Option<usize>,
     pub wheel: bool,

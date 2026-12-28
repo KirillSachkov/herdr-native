@@ -37,6 +37,55 @@ impl Scene {
 }
 
 #[gpui::test]
+fn only_the_first_matching_return_marks_new_paragraphs(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let away = |s: &mut Scene| {
+        s.press("row-b");
+        s.tell("b", Head::default());
+        s.press("row-a");
+    };
+    let item = |words: &str, at| Item {
+        at,
+        body: Body::Text { text: words.into() },
+        ..text("a1", true)
+    };
+    let original = "Words of a1.";
+    let more = "Words of a1.\n\nAnother paragraph.";
+    let page = |s: &mut Scene, words: &str, at| {
+        s.hear(told("a", vec![item(words, at)], Head::default()));
+        s.frame(230);
+    };
+    away(&mut scene);
+    page(&mut scene, original, 1);
+    assert!(!scene.sees("new-messages"));
+    page(&mut scene, more, 1);
+    assert!(!scene.sees("new-messages"));
+    away(&mut scene);
+    let last = format!("{more}\n\nLast part.");
+    page(&mut scene, &last, 1);
+    assert!(scene.sees("new-messages"));
+    let feed = scene.model(|m| m.here().unwrap().feed.clone());
+    feed.read_with(&scene.cx, |f, _| assert!(f.list().is_following_tail()));
+    away(&mut scene);
+    page(&mut scene, &format!("{last}\n\nReplacement."), 2);
+    assert!(!scene.sees("new-messages"));
+    away(&mut scene);
+    scene.write("send");
+    scene.press("send");
+    assert_eq!(scene.sent(), [("send".into(), false)]);
+    scene.hear(told(
+        "a",
+        vec![
+            item(&format!("{last}\n\nReplacement."), 2),
+            text("a2", true),
+        ],
+        Head::default(),
+    ));
+    scene.frame(230);
+    assert!(!scene.sees("new-messages"));
+}
+
+#[gpui::test]
 fn the_sidebar_pencil_keeps_the_selected_project(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);
     let mut other = row("d", 2, Status::Idle);

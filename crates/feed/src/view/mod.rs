@@ -353,6 +353,9 @@ impl Feed {
         if !update.is_empty() {
             self.apply(update, false, cx);
         }
+        // Even an identical snapshot completes the return. A later update
+        // belongs to the current visit.
+        self.history.returning = false;
         if let Some(mark) = resume {
             self.restore_reading(mark, cx);
         }
@@ -568,6 +571,7 @@ impl Feed {
     pub fn on_screen(&mut self, here: bool, cx: &mut Context<Self>) {
         if !here && self.on_screen && self.list.is_following_tail() {
             self.read_through();
+            self.history.returning = true;
         }
         self.on_screen = here;
         if here {

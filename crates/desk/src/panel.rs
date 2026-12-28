@@ -422,7 +422,7 @@ impl Model {
         {
             return;
         }
-        let Some(profile) = self.home_folder().map(std::path::Path::to_owned) else {
+        let Some(profile) = self.desk.profile.as_deref().map(std::path::PathBuf::from) else {
             return;
         };
         let home = folder.to_owned();

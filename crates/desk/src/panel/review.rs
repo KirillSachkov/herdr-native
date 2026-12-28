@@ -2,7 +2,7 @@
 use super::{Checkout, Engine, Key, Model, Panel, Request, Tab, Trouble, View};
 use crate::files::FilesView;
 use feed::lang::book as tr;
-use gpui::{App, Context};
+use gpui::Context;
 use talk::review::{Action, Report, State, Turn};
 
 #[derive(Default)]
@@ -279,7 +279,7 @@ impl Model {
         confirm: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let Some(c) = self.checkout_mut() else { return };
+        let Some(c) = self.checkout() else { return };
         let Some(turn) = c.selected_turn().filter(|t| t.id == shown) else {
             return;
         };
@@ -302,16 +302,13 @@ impl Model {
         let Some(files) = c.commit.as_ref() else {
             return;
         };
-        if dirty(&c.root, files, cx) {
+        if let Some(warning) = FilesView::review_conflict(&self.desk, &c.root, files, cx) {
+            let c = self.checkout_mut().expect("same checkout");
             c.review.prompt = None;
-            c.review.warning = Some(tr::SAVE_EDITS_BEFORE_RESTORE.get().into());
+            c.review.warning = Some(warning);
         } else {
             self.ask_review(action);
         }
         cx.notify()
     }
-}
-
-fn dirty(root: &str, files: &[talk::Changed], cx: &App) -> bool {
-    FilesView::review_conflict(root, files, cx)
 }

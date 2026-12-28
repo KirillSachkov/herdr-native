@@ -684,10 +684,15 @@ impl Paper {
         if let Some(text) = self.doc.typed(same) {
             self.show(text, window, cx);
         }
-        self.keeps = Some(cx.spawn(async move |paper, cx| {
-            cx.background_executor().timer(REST).await;
-            let _ = paper.update(cx, |paper, cx| paper.jot(cx));
-        }));
+        if self.doc.dirty {
+            self.keeps = Some(cx.spawn(async move |paper, cx| {
+                cx.background_executor().timer(REST).await;
+                let _ = paper.update(cx, |paper, cx| paper.jot(cx));
+            }));
+        } else if was {
+            // A second window can review the file as soon as Undo returns.
+            self.jot(cx);
+        }
         if was != self.doc.dirty {
             cx.emit(Told::Edits);
         }
@@ -716,12 +721,22 @@ impl Paper {
             return;
         };
         let (path, text) = (self.doc.full.clone(), self.text(cx));
+        let edits = self.edits.clone();
         let save = cx.background_spawn(async move {
             let done = papers::save(&path, &text, over.as_deref());
-            (text, done)
+            (path, over, text, done)
         });
         cx.spawn_in(window, async move |paper, cx| {
-            let (text, done) = save.await;
+            let (path, over, text, done) = save.await;
+            // The window may have closed and flushed its draft while the
+            // write was in flight. Its editor can no longer run saved().
+            if done.is_ok()
+                && let Some(disk) = edits.borrow_mut().saved(&path, over.as_deref(), &text)
+            {
+                cx.background_executor()
+                    .spawn(async move { disk.write() })
+                    .detach();
+            }
             let _ = paper.update_in(cx, |paper, window, cx| {
                 paper.saved(text, done, window, cx);
             });

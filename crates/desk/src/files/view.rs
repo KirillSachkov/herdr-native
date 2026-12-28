@@ -1,7 +1,7 @@
 //! The panel with the files: the tree with its search, and the open file beside
 //! it or in its place.
 
-use super::doc::Doc;
+use super::doc::{Doc, Kind};
 use super::edits::Edits;
 use super::paper::{Paper, Told};
 use super::tree::{Leaf, Tree, Trees, parent};
@@ -155,21 +155,33 @@ pub struct FilesView {
 impl FilesView {
     /// Include a document still in an editor in any window, even before
     /// the next draft write, and saved drafts whose editor is closed.
-    pub(crate) fn review_conflict(root: &str, files: &[talk::Changed], cx: &App) -> bool {
-        let Some(editors) = cx.try_global::<Editors>() else {
-            return false;
-        };
-        let affected: HashSet<_> = files.iter().map(|f| f.path.as_str()).collect();
-        editors
-            .0
-            .iter()
-            .filter_map(|view| view.upgrade())
-            .any(|view| {
-                let view = view.read(cx);
-                view.unsaved_in(root, cx)
-                    .iter()
-                    .any(|path| affected.contains(path.as_str()))
-            })
+    pub(crate) fn review_conflict(
+        desk: &crate::Desk,
+        root: &str,
+        files: &[talk::Changed],
+        cx: &App,
+    ) -> Option<String> {
+        let editors = cx.try_global::<Editors>()?;
+        let root = std::path::Path::new(root);
+        for view in editors.0.iter().filter_map(|view| view.upgrade()) {
+            let view = view.read(cx);
+            let edits = view.edits.borrow();
+            for file in files {
+                let full = root.join(&file.path);
+                let paper = view.papers.get(&full).map(|p| &p.read(cx).doc);
+                let dirty = match paper {
+                    Some(doc) if doc.kind != Kind::Loading => doc.dirty,
+                    _ => edits.of(&full).is_some(),
+                };
+                if dirty {
+                    return Some(edits.warning(desk, &file.path));
+                }
+                if let Some(warning) = edits.separate_conflict(&full, desk, &file.path) {
+                    return Some(warning);
+                }
+            }
+        }
+        None
     }
 
     fn flush(&self, cx: &App) {
@@ -227,7 +239,7 @@ impl FilesView {
         if let Some(home) = &home {
             feed::drawings::Drawings::keep_in(home.join("drawings"), cx);
         }
-        let edits = Edits::new(home.map(|f| f.join("edits")));
+        let edits = model.read(cx).file_edits.clone();
         // Removing the window and releasing the last reference to the view
         // are separate events. Flush while the editor is still available.
         let own = window.window_handle().window_id();
@@ -247,7 +259,7 @@ impl FilesView {
             remote: Default::default(),
             previews: Default::default(),
             focus: cx.focus_handle(),
-            edits: Rc::new(RefCell::new(edits)),
+            edits,
             _close: close,
             trees: Trees::default(),
             stamp: 0,
@@ -946,7 +958,7 @@ impl FilesView {
 
     fn unsaved_in(&self, root: &str, cx: &App) -> HashSet<String> {
         let open = self.papers.values().map(|p| &p.read(cx).doc);
-        let open = open.filter(|d| d.root == root);
+        let open = open.filter(|d| d.root == root && d.kind != Kind::Loading);
         // An open one knows better than what was written down.
         let (dirty, clean): (Vec<_>, Vec<_>) = open.partition(|d| d.dirty);
         let clean: HashSet<&str> = clean.iter().map(|d| d.path.as_str()).collect();

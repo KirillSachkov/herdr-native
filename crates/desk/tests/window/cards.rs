@@ -1121,8 +1121,10 @@ fn a_pending_child_answer_keeps_only_the_page_that_submitted_it(cx: &mut TestApp
     let to = scene.last.get();
     let submitted = scene.answers();
     assert_eq!(submitted.len(), 1);
+    let parent = scene.model(|m| m.here().unwrap().feed.downgrade());
     scene.go(Page::Chat("b".into()));
     scene.tell("b", blocked(vec![form]));
+    let child = scene.model(|m| m.here().unwrap().feed.downgrade());
     for (n, chat) in ["c", "d", "e", "f", "g", "h", "i"].into_iter().enumerate() {
         scene.rows(vec![row(chat, 3 + n as u64, Status::Idle)], &[]);
         scene.go(Page::Chat(chat.into()));
@@ -1136,7 +1138,9 @@ fn a_pending_child_answer_keeps_only_the_page_that_submitted_it(cx: &mut TestApp
             _ => None,
         })
         .collect();
-    assert_eq!(dropped, ["b"]);
+    assert_eq!(dropped, ["a", "b", "c", "d", "e", "f", "g", "h"]);
+    assert!(parent.upgrade().is_some());
+    assert!(child.upgrade().is_none());
     scene.hear(vec![Word::News(News::Reply {
         to,
         error: Some(Refusal::NotReceived),

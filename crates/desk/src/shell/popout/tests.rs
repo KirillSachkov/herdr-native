@@ -4,6 +4,9 @@ use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use std::cell::{Cell, RefCell};
 use talk::{Head, Status, Title, wire::News};
 
+mod alerts;
+mod files;
+
 #[derive(Clone)]
 struct Peer {
     commands: Rc<RefCell<Vec<Request>>>,
@@ -54,6 +57,19 @@ fn respond(peer: &Peer, chat: &str, cx: &mut TestAppContext) {
         r,
         Request::New { .. } | Request::Close { .. } | Request::Send { .. }
     )));
+}
+
+fn theme() -> Look {
+    if std::env::var_os("HERDR_TEST_DARK").is_some() {
+        Look::dark()
+    } else {
+        Look::light()
+    }
+}
+
+fn activate(handle: WindowHandle<Shell>, cx: &mut TestAppContext) {
+    handle.update(cx, |_, w, _| w.activate_window()).unwrap();
+    cx.run_until_parked();
 }
 
 fn click(view: &mut VisualTestContext, id: &'static str, button: MouseButton) {
@@ -372,12 +388,7 @@ fn a_reopened_window_cannot_give_an_old_answer_to_a_new_plan(cx: &mut TestAppCon
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("window.json");
     let peers = Rc::new(RefCell::new(Vec::new()));
-    let look = if std::env::var_os("HERDR_TEST_DARK").is_some() {
-        Look::dark()
-    } else {
-        Look::light()
-    };
-    let parent = main_model(look, path.clone(), peers.clone(), cx);
+    let parent = main_model(theme(), path.clone(), peers.clone(), cx);
     let main = cx.add_window(|w, cx| Shell::new(parent.clone(), w, cx));
     let mut top = VisualTestContext::from_window(main.into(), cx);
     parent.update(cx, |m, cx| m.hear(replies("a"), cx));

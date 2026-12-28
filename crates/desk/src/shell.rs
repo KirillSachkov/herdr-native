@@ -238,7 +238,6 @@ pub struct Shell {
     seek: Option<Entity<Bar>>,
     /// The conversation that was drawn last.
     last: Option<WeakEntity<Feed>>,
-    second: Option<WeakEntity<Feed>>,
     waits: Wait,
     filling: Option<opening::Filling>,
     /// Where the field of a new thread stood in the last frame that had one.
@@ -429,7 +428,6 @@ impl Shell {
             digits: None,
             seek: None,
             last: None,
-            second: None,
             waits: Wait::No,
             filling: None,
             middle: Rc::default(),
@@ -443,8 +441,6 @@ impl Shell {
     /// Another conversation is on its way to the screen.
     fn turn(&mut self, cx: &mut Context<Self>) {
         self.filling = None;
-        // Model::turned has stopped the clocks of all inactive conversations.
-        self.second = None;
         let model = self.model.read(cx);
         let page = model.desk.page.chat();
         let born = page.and_then(|chat| model.desk.row(chat));
@@ -1083,6 +1079,41 @@ impl Shell {
         Some((part.into_any_element(), width))
     }
 
+    fn retry_button(&self, chat: &str, look: Look, cx: &Context<Self>) -> Option<AnyElement> {
+        let model = self.model.read(cx);
+        if !model.retry_opening(chat) {
+            return None;
+        }
+        let name = if model.desk.page.chat() == Some(chat) {
+            "history-read"
+        } else {
+            "other-history-read"
+        };
+        let chat = chat.to_owned();
+        Some(
+            div()
+                .id(name)
+                .debug_selector(move || name.into())
+                .role(gpui::Role::Button)
+                .aria_label(tr::TRY_AGAIN.get())
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(7.))
+                .bg(look.over)
+                .text_size(px(13.))
+                .text_color(look.muted)
+                .cursor_pointer()
+                .hover(|style| style.bg(look.hover))
+                .child(tr::TRY_AGAIN.get())
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell
+                        .model
+                        .update(cx, |model, cx| model.retry_watch(&chat, cx));
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn page(
         &mut self,
         look: Look,
@@ -1168,6 +1199,11 @@ impl Shell {
                 )
                 .into_any_element();
         }
+        let mut retry = model
+            .desk
+            .page
+            .chat()
+            .and_then(|chat| self.retry_button(chat, look, cx));
         let middle = match (filling, model.here()) {
             (Some(filling), _) => filling,
             (None, Some(open)) => {
@@ -1209,27 +1245,9 @@ impl Shell {
                     .child(crate::words::engine_unavailable("chat-away", why.clone()))
                     .into_any_element(),
                 Engine::Connecting => blank(tr::CONNECTING.get().to_owned(), look),
-                Engine::Here if model.retry_opening().is_some() => empty(look)
-                    .child(
-                        div()
-                            .id("history-read")
-                            .debug_selector(|| "history-read".into())
-                            .role(gpui::Role::Button)
-                            .aria_label(tr::TRY_AGAIN.get())
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(7.))
-                            .bg(look.over)
-                            .text_size(px(13.))
-                            .text_color(look.muted)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(look.hover))
-                            .child(tr::TRY_AGAIN.get())
-                            .on_click(cx.listener(|shell, _, _, cx| {
-                                shell.model.update(cx, Model::retry_watch);
-                            })),
-                    )
-                    .into_any_element(),
+                Engine::Here if retry.is_some() => {
+                    empty(look).children(retry.take()).into_any_element()
+                }
                 // The one before stays for the moment that this one takes.
                 Engine::Here => self.previous(),
             },
@@ -1244,6 +1262,7 @@ impl Shell {
             .flex_col()
             .items_center()
             .children(self.seek.clone().filter(|_| model.seeks.is_some()))
+            .children(retry)
             .child(div().flex_1().min_h_0().w_full().child(middle))
             .child(
                 if let Some((at, count)) = model.snapshot().filter(|_| model.in_snapshot()) {

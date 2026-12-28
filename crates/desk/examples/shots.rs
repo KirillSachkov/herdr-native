@@ -43,7 +43,7 @@ fn is(arg: &str) -> bool {
 impl Stage {
     fn new(rig: &rig::Rig, folder: String) -> Self {
         let (heard, words) = channel();
-        let client = Client::new(rig.home(), || Ok(()), move |word| _ = heard.send(word));
+        let client = Client::window(rig.home(), || Ok(()), move |word| _ = heard.send(word));
         Self::over(move |request| client.ask(request), words, folder)
     }
 

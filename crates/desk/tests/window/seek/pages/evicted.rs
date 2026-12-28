@@ -18,6 +18,7 @@ fn nine(cx: &mut TestAppContext) -> Scene {
 }
 
 fn leave(s: &mut Scene) {
+    let first = s.model(|m| m.here().unwrap().feed.downgrade());
     for name in ["b", "c", "d", "e", "f", "g", "h", "i"] {
         s.go(Page::Chat(name.into()));
         s.tell(name, Head::default());
@@ -30,8 +31,10 @@ fn leave(s: &mut Scene) {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(lost.last().map(String::as_str), Some("a"));
-    assert_eq!(lost.iter().filter(|chat| chat.as_str() == "a").count(), 1);
+    // Unwatch follows visibility. The ninth feed must still evict the
+    // first widget, independently of when its subscription ended.
+    assert_eq!(lost, ["a", "b", "c", "d", "e", "f", "g", "h"]);
+    assert!(first.upgrade().is_none());
 }
 
 fn back(s: &mut Scene, w: Word) {

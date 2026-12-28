@@ -230,7 +230,7 @@ fn profile(cx: &mut TestAppContext) {
         requests: RefCell::default(),
     });
     let (to, words) = std::sync::mpsc::channel();
-    let client = client::Client::new(
+    let client = client::Client::window(
         home.clone(),
         || Ok(()),
         move |w| {
@@ -248,9 +248,9 @@ fn profile(cx: &mut TestAppContext) {
         assert_eq!(Look::of(cx).dark, dark);
     });
     let model = cx.new(|cx| {
-        Model::with_initial(
-            move |request| client.ask(request),
-            Some(state),
+        Model::desktop(
+            client,
+            &home,
             || {
                 assert!(!reopen, "saved window state was unreadable");
                 host.initial()

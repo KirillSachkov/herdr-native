@@ -95,12 +95,14 @@ struct Plan {
     files: Vec<Changed>,
     blocked: Vec<String>,
     token: Option<String>,
-    dirty: bool,
+    dirty: Option<String>,
 }
 
 impl Plan {
     fn allowed(&self) -> bool {
-        !self.dirty && self.blocked.is_empty() && self.token.as_ref().is_some_and(|v| !v.is_empty())
+        self.dirty.is_none()
+            && self.blocked.is_empty()
+            && self.token.as_ref().is_some_and(|v| !v.is_empty())
     }
 }
 
@@ -229,7 +231,7 @@ impl Model {
                         token,
                     }),
                 ) if before == d.source.before && d.source.current(self, cx) => {
-                    let dirty = FilesView::review_conflict(&d.source.root, &files, cx);
+                    let dirty = FilesView::review_conflict(&self.desk, &d.source.root, &files, cx);
                     Step::Preview(Plan {
                         turns,
                         files,

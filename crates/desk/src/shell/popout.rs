@@ -134,6 +134,8 @@ struct Link {
 struct Child {
     handle: WindowHandle<Shell>,
     model: EntityId,
+    opened: talk::Time,
+    front: bool,
     _closed: Subscription,
     // Drop both halves of the connection on window close. A long-running
     // file operation can still have a reference to the old model.
@@ -145,6 +147,7 @@ struct Owner {
     model: WeakEntity<Model>,
     main: WindowHandle<Shell>,
     chat: String,
+    opened: talk::Time,
     // The old connection is gone. Offer these as drafts, one by one,
     // through the existing recipient-aware recovery controls.
     remaining: VecDeque<(NextAgent, Draft)>,
@@ -173,7 +176,7 @@ impl Windows {
         self.connect = Some(Rc::new(move || {
             let (send, words) = async_channel::unbounded();
             // The main client's reconnect loop owns engine startup.
-            let client = Client::new(
+            let client = Client::window(
                 home.clone(),
                 || Ok(()),
                 move |word| {
@@ -189,6 +192,28 @@ impl Windows {
 
     pub(crate) fn single(&self) -> bool {
         self.owner.is_some()
+    }
+
+    pub(crate) fn visible(&self, chat: &str, opened: talk::Time) -> bool {
+        self.children
+            .get(chat)
+            .is_some_and(|child| child.front && child.opened == opened)
+    }
+
+    /// Only the main model delivers notifications. Retire a notice there
+    /// as soon as its separate window receives focus, even without new rows.
+    pub(crate) fn activation(&self, front: bool, cx: &mut Context<Model>) {
+        let Some(owner) = &self.owner else { return };
+        let id = cx.entity_id();
+        let _ = owner.model.update(cx, |main, cx| {
+            if let Some(child) = main.windows.children.get_mut(&owner.chat)
+                && child.model == id
+                && child.front != front
+            {
+                child.front = front;
+                cx.notify();
+            }
+        });
     }
 
     pub(crate) fn pending(&mut self, id: u64, chat: &str, draft: &Draft, desk: &Desk) {
@@ -377,6 +402,9 @@ fn open(
         return Ok(());
     }
     let title = called(&row.title);
+    let opened = row.opened;
+    let edits = source.file_edits.borrow_mut().separate(&chat, opened);
+    let profile = source.desk.profile.clone();
     let mut kept = WindowDraft::initial(&source.desk.kept, row);
     let remaining = source
         .desk
@@ -390,6 +418,7 @@ fn open(
         model: model.downgrade(),
         main,
         chat: chat.clone(),
+        opened,
         remaining,
         pending: BTreeMap::new(),
     };
@@ -405,6 +434,10 @@ fn open(
             cx,
         );
         child.windows.owner = Some(owner);
+        child.file_edits = edits;
+        // Classify private workspaces without making this window a writer
+        // of the main window's settings.
+        child.desk.profile = profile;
         if warn {
             child.say(tr::WINDOW_UNCONFIRMED.get().into(), cx)
         }
@@ -426,6 +459,7 @@ fn open(
         window.set_window_title(&title);
         cx.new(|cx| Shell::new(child, window, cx))
     })?;
+    let front = handle.update(cx, |_, w, _| w.is_window_active())?;
     let parent_id = AnyWindowHandle::from(main).window_id();
     let popup_id = AnyWindowHandle::from(handle).window_id();
     let weak = model.downgrade();
@@ -454,6 +488,8 @@ fn open(
             Child {
                 handle,
                 model: child_id,
+                opened,
+                front,
                 _closed: closed,
                 _reader: reader,
                 _send: send,

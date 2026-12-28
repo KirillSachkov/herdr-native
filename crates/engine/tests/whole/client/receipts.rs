@@ -869,3 +869,74 @@ fn an_unconfirmed_file_answer_requires_a_new_selection_after_a_crash() {
     let answer = check.answered("question");
     assert!(!answer.texts().iter().any(|text| text.contains("tea.txt")));
 }
+
+#[test]
+fn old_pages_cannot_move_a_new_watch_or_return_after_unwatch() {
+    fn page(window: &mut Window, watch: Option<u64>, start: usize) {
+        let news = News::Chat {
+            chat: CHAT.into(),
+            start,
+            items: vec![],
+            head: Box::new(Head {
+                watch,
+                ..Head::default()
+            }),
+        };
+        writeln!(
+            window.socket.get_mut(),
+            "{}",
+            serde_json::to_string(&news).unwrap()
+        )
+        .unwrap();
+    }
+    let rig = Rig::new("retired-watch", USUAL);
+    let mut window = Window::open(&rig);
+    let (old, _) = window.submit(Request::Watch { chat: CHAT.into() });
+    let (current, _) = window.submit(Request::WatchFrom {
+        chat: CHAT.into(),
+        start: 20,
+    });
+    assert_ne!(current, old);
+    page(&mut window, Some(current), 18);
+    // A replacement snapshot from tell_whole is valid while subscribed.
+    page(&mut window, None, 16);
+    page(&mut window, Some(old), 5);
+    window.reply(current, None);
+    assert_eq!(reply(&window.heard, current), None);
+
+    for chat in [None, Some(CHAT.to_owned())] {
+        let paused = chat.is_none();
+        let id = window.client.ask(Request::Viewing { chat });
+        let subscription: Call = serde_json::from_value(window.read()).unwrap();
+        if paused {
+            assert_eq!(subscription.request, Request::Unwatch { chat: CHAT.into() });
+        } else {
+            assert_eq!(subscription.id, current);
+            assert_eq!(
+                subscription.request,
+                Request::WatchFrom {
+                    chat: CHAT.into(),
+                    start: 16
+                }
+            );
+        }
+        let viewing: Call = serde_json::from_value(window.read()).unwrap();
+        assert_eq!(viewing.id, id);
+        window.reply(id, None);
+        assert_eq!(reply(&window.heard, id), None);
+    }
+    let (stop, _) = window.submit(Request::Unwatch { chat: CHAT.into() });
+    page(&mut window, Some(current), 1);
+    page(&mut window, None, 2);
+    window.reply(stop, None);
+    assert_eq!(reply(&window.heard, stop), None);
+    let words = window.heard.0.lock().unwrap();
+    let starts: Vec<_> = words
+        .iter()
+        .filter_map(|word| match word {
+            Word::News(News::Chat { start, .. }) => Some(*start),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts, [18, 16]);
+}
