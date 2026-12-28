@@ -21,6 +21,15 @@ OPTIONS = ["--config", 'profile.dev.package."*".opt-level=0',
            "--config", "profile.dev.package.herdr-shell.opt-level=0"]
 
 
+# Words of wsl.exe itself. Windows Server sometimes refuses two commands in a
+# row this way right after a successful one, and accepts the next.
+REFUSED = "Element not found."
+
+
+class Refused(Exception):
+    pass
+
+
 def archive(where):
     with urlopen(IMAGE, timeout=30) as response:
         data = response.read(4_000_000)
@@ -68,6 +77,8 @@ def check(name, env, args):
                    "--", "--ignored", "--exact", name, "--nocapture", "--color", "never"],
                   env=env, stdout=sp.PIPE, text=True, timeout=240)
     print(test.stdout, flush=True)
+    if test.returncode and REFUSED in test.stdout:
+        raise Refused(name)
     test.check_returncode()
     if "test result: ok. 1 passed;" not in test.stdout:
         raise RuntimeError(f"Expected {name} to run")
@@ -103,8 +114,16 @@ def exercise(area, name, wsl, system):
         def trial(case, args):
             confirm_install()
             try:
-                check(case, env, args)
-            except sp.CalledProcessError:
+                try:
+                    check(case, env, args)
+                except Refused:
+                    print(f"::warning::wsl.exe answered '{REFUSED}' to {case}. Trying once more.", flush=True)
+                    # The refused test could not remove its own agent link.
+                    sp.run([wsl, "--distribution", name, "--cd", "/", "--exec", "/bin/sh", "-eu", "-c",
+                            'l=$HOME/.local/bin/claude; case "$(readlink "$l")" in /tmp/hn-test-*) rm "$l";; esac'],
+                           env=host, check=True, timeout=30)
+                    check(case, env, args)
+            except (sp.CalledProcessError, Refused):
                 failures.append(case)
 
         trial("windows::tests::the_linux_connector_checks_the_installed_command_in_a_unicode_home",
