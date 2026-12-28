@@ -23,7 +23,7 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## Chosen by agents
 
-- **What may repeat in CI** (28.12.2026). Two failures of the infrastructure, both with a warning in the log. A mirror that does not give Zig yields to the next one, its hash decides. `wsl.exe` that answers “Element not found.” gets one more try of that test: it did so in one of nine runs, and some 4,000 calls on a fresh runner did not reproduce it. Everything else fails at once. The deadline of two PowerShell tests grew to 120 s, as GitHub's Windows ARM64 loads the first module for 18–30 s.
+- **What may repeat in CI** (28.12.2026). Two failures of the infrastructure, both with a warning in the log. A mirror that does not give Zig yields to the next one, its hash decides. `wsl.exe` that answers “Element not found.” or ends with 0xffffffff gets one more try of that test: it did so in one of nine runs, and some 4,000 calls on a fresh runner did not reproduce it. Everything else fails at once. The deadline of two PowerShell tests grew to 120 s, as GitHub's Windows ARM64 loads the first module for 18–30 s.
 
 - **Surviving hosts** (28.12.2026). After an engine restart retire closed chats with their commands and reattach verified open hosts. Ending every host as in Kit would interrupt ongoing turns, so reserve that behaviour for an explicit `HERDR_NATIVE_ON_CRASH=stop` after an unclean exit. After the agent itself exits preserve a branch with its own session or both an ignored hangup and no attached standard streams. Spare uncertain processes when ownership cannot be checked.
 

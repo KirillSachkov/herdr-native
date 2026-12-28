@@ -22,8 +22,9 @@ OPTIONS = ["--config", 'profile.dev.package."*".opt-level=0',
 
 
 # Words of wsl.exe itself. Windows Server sometimes refuses two commands in a
-# row this way right after a successful one, and accepts the next.
-REFUSED = "Element not found."
+# row this way right after a successful one, and accepts the next. The engine
+# keeps the exit code alone.
+REFUSED = ("Element not found.", "WSL exited with exit code: 0xffffffff")
 
 
 class Refused(Exception):
@@ -75,12 +76,15 @@ def check(name, env, args):
     print(f"Checking {name}", flush=True)
     test = sp.run(["cargo", "test", "--locked", *OPTIONS, *args,
                    "--", "--ignored", "--exact", name, "--nocapture", "--color", "never"],
-                  env=env, stdout=sp.PIPE, text=True, timeout=240)
-    print(test.stdout, flush=True)
-    if test.returncode and REFUSED in test.stdout:
+                  env=env, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=240)
+    # wsl.exe answers in UTF-16 between the UTF-8 lines of the test.
+    said = test.stdout.replace(b"\0", b"").decode("utf-8", "replace")
+    sys.stdout.buffer.write(said.encode() + b"\n")
+    sys.stdout.flush()
+    if test.returncode and any(words in said for words in REFUSED):
         raise Refused(name)
     test.check_returncode()
-    if "test result: ok. 1 passed;" not in test.stdout:
+    if "test result: ok. 1 passed;" not in said:
         raise RuntimeError(f"Expected {name} to run")
 
 
@@ -117,7 +121,7 @@ def exercise(area, name, wsl, system):
                 try:
                     check(case, env, args)
                 except Refused:
-                    print(f"::warning::wsl.exe answered '{REFUSED}' to {case}. Trying once more.", flush=True)
+                    print(f"::warning::wsl.exe refused a command of {case}. Trying once more.", flush=True)
                     # The refused test could not remove its own agent link.
                     sp.run([wsl, "--distribution", name, "--cd", "/", "--exec", "/bin/sh", "-eu", "-c",
                             'l=$HOME/.local/bin/claude; case "$(readlink "$l")" in /tmp/hn-test-*) rm "$l";; esac'],
