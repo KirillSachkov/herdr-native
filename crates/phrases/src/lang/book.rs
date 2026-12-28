@@ -133,6 +133,13 @@ labels! {
     ANSWER_IN_WORDS_IN_ITS_THREAD: "Answer in words in its thread", "Ответить словами в его треде";
     ANSWER_LENGTH_LIMIT: "The answer is cut off: it's longer than the model can give at once", "Ответ обрезан: он длиннее, чем модель может за один раз";
     ANSWER_WASNT_SENT: "The answer wasn't sent", "Не удалось отправить ответ";
+    ANSWER_ATTACH: "Attach to answer", "Прикрепить к ответу";
+    ANSWER_REPLACE: "Replace file in answer", "Заменить файл в ответе";
+    ANSWER_PATHS: "The agent receives the selected file paths with this answer.", "Вместе с этим ответом агент получит пути к выбранным файлам.";
+    ANSWER_FILE_LIMIT: "Choose up to 100 files across all questions", "Можно выбрать до 100 файлов на все вопросы";
+    ANSWER_PATH_LOST: "Check that the folder and selected files are still available", "Проверь, доступны ли папка и выбранные файлы";
+    ANSWER_PENDING_FILE: "Waiting for attachments…", "Жду вложения…";
+    ANSWER_ONLY_FILES: "Answer without the draft", "Ответить без черновика";
     ANY_CALL_OF: "any call of", "любой вызов";
     APPROVE: "Approve", "Разрешить";
     ASKED_FOR_BRIEF: "Asked for a brief", "Запросили сводку";

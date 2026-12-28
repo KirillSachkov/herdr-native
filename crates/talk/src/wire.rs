@@ -23,8 +23,8 @@ pub enum PhoneAction {
 }
 
 /// Grows when an older side could not follow.
-// Explicit provider goal controls and optional prompt suggestions.
-pub const VERSION: u32 = 44;
+// A custom answer with selected files is bound to the exact question.
+pub const VERSION: u32 = 45;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -280,6 +280,10 @@ pub enum Request {
         chat: String,
         ask: String,
         answer: Answer,
+    },
+    AnswerFiles {
+        chat: String,
+        reply: Box<answer_files::WithFiles>,
     },
     /// `turn`: the one the person saw, a late stop must not hit the next.
     Stop {

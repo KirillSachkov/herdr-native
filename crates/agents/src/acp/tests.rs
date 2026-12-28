@@ -517,7 +517,7 @@ fn five_question_formats_round_trip_through_saved_requests() {
             json!({"action":"accept","content":{"0":["Red","Blue"],"0_custom":"custom","total":3,"active":false,"size":2.5,"choice":"x"}}),
         ),
     ];
-    for (method, mut params, result) in cases {
+    for (index, (method, mut params, result)) in cases.into_iter().enumerate() {
         let (mut b, settings) = launch(Access::Full);
         let msg = message();
         let mut w = Want {
@@ -530,7 +530,9 @@ fn five_question_formats_round_trip_through_saved_requests() {
         let line = json!({"id":8,"method":method,"params":params});
         let h = hear(&mut *b, line.clone(), &w.settings);
         assert!(
-            matches!(&h.events[..],[Event::Asked(talk::Ask{what:talk::AskWhat::Questions{questions},..})] if questions[0].text=="Color?"),
+            matches!(&h.events[..],[Event::Asked(talk::Ask{what:talk::AskWhat::Questions{questions},..})]
+                if questions[0].text=="Color?" && questions[0].attachments == matches!(index, 1 | 2 | 4)
+                    && questions.iter().skip(1).all(|q| !q.attachments)),
             "{h:?}"
         );
         assert!(hear(&mut *b, line, &w.settings).events.is_empty());

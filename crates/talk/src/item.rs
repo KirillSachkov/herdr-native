@@ -351,6 +351,9 @@ pub struct Question {
     pub text: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub many: bool,
+    /// Only a provider accepting custom text can receive selected paths.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub attachments: bool,
     pub options: Vec<Choice>,
 }
 

@@ -20,6 +20,7 @@ pub struct Walk {
     pub ticked: BTreeSet<usize>,
     /// Kept separate until the form goes to the agent in one request.
     pub earlier: Vec<crate::notes::Note>,
+    pub(crate) files: Option<crate::composer::answer_files::Selection>,
     answers: BTreeMap<String, Vec<String>>,
     since: Instant,
 }
@@ -33,6 +34,7 @@ impl Walk {
             at: 0,
             ticked: BTreeSet::new(),
             earlier: vec![],
+            files: None,
             answers: BTreeMap::new(),
             since: now,
         }
@@ -73,7 +75,12 @@ impl Walk {
         let ticked = self.ticked.iter().filter_map(|&n| question.options.get(n));
         let mut answer: Vec<String> = ticked.map(|o| o.label.clone()).collect();
         answer.extend(words.map(str::to_owned));
-        if answer.is_empty() {
+        if answer.is_empty()
+            && self
+                .files
+                .as_ref()
+                .is_none_or(|f| f.paths(&question.id).is_empty())
+        {
             return None;
         }
         // The engine retires the card. Until then a refusal must leave the
@@ -110,6 +117,7 @@ mod tests {
             header: String::new(),
             text: String::new(),
             many,
+            attachments: false,
             options: ["a", "b", "c"].map(option).into(),
         }
     }

@@ -375,6 +375,7 @@ fn phone_choices_and_model_settings_are_checked_against_the_current_offer() {
                 text: "Shop?".into(),
                 options: vec![],
                 many: false,
+                attachments: false,
             }],
         },
     };

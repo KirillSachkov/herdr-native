@@ -1442,6 +1442,8 @@ impl Codex {
                     header: text(q, "header").into(),
                     text: text(q, "question").into(),
                     many: false,
+                    attachments: q["isSecret"] != true
+                        && (q["isOther"] == true || list(&q["options"]).next().is_none()),
                     options: list(&q["options"]).map(choice).collect(),
                 };
                 AskWhat::Questions {

@@ -7,6 +7,7 @@
 //! Nothing here looks at a clock or makes up an id, so the same events always
 //! give the same conversation. That is how a broken turn is recovered.
 
+pub mod answer_files;
 mod diff;
 pub mod dispatch;
 mod edit;

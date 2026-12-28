@@ -337,17 +337,127 @@ fn question(
                 .into_any_element(),
         );
     }
-    let buttons = question.many.then(|| {
-        let words = match walk.at + 1 == questions.len() {
-            true => tr::REPLY.get(),
-            false => tr::NEXT.get(),
-        };
-        let ready = !walk.ticked.is_empty();
-        action("next", words, true, look)
-            .when(!ready, |d| d.opacity(0.45))
-            .on_click(cx.listener(|composer, _, _, cx| composer.pick(None, cx)))
-    });
-    Some((question.text.clone(), body, buttons.into_iter().collect()))
+    let mut buttons = vec![];
+    let words = if walk.at + 1 == questions.len() {
+        tr::REPLY.get()
+    } else {
+        tr::NEXT.get()
+    };
+    let mut attached = false;
+    let step = composer.answer_step(cx).map(std::rc::Rc::new);
+    // A previous file can disappear before the final answer is accepted.
+    // Keep a way to repair that step even on a choice-only last question.
+    if let (Some(step), Some(files)) = (&step, &walk.files) {
+        let mut index = 0usize;
+        for (number, earlier) in questions[..walk.at].iter().enumerate() {
+            for name in files.paths(&earlier.id) {
+                let change = step.replace(&earlier.id, name);
+                let label = format!("{} {} · {name}", tr::ANSWER_REPLACE.get(), number + 1);
+                body.push(
+                    div()
+                        .id(("answer-replace", index))
+                        .debug_selector(|| format!("answer-replace-{index}"))
+                        .role(gpui::Role::Button)
+                        .aria_label(label.clone())
+                        .tooltip(feed::says(label.clone()))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(7.))
+                        .flex_none()
+                        .text_color(look.muted)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(look.hover))
+                        .truncate()
+                        .child(label)
+                        .on_click(
+                            cx.listener(move |c, _, w, cx| c.choose_answer_files(&change, w, cx)),
+                        )
+                        .into_any_element(),
+                );
+                index += 1;
+            }
+        }
+    }
+    if let Some(step) = step.filter(|_| question.attachments) {
+        let current = walk
+            .files
+            .as_ref()
+            .map(|f| f.paths(&question.id))
+            .unwrap_or_default();
+        attached = !current.is_empty();
+        let loading = composer.reading_answer == Some(composer.model.read(cx).field_action);
+        body.push(small(
+            if loading {
+                tr::ANSWER_PENDING_FILE.get()
+            } else {
+                tr::ANSWER_PATHS.get()
+            },
+            look,
+        ));
+        for (index, name) in current.iter().enumerate() {
+            let step = step.clone();
+            let path = name.clone();
+            body.push(
+                div()
+                    .id(("answer-file", index))
+                    .debug_selector(|| format!("answer-file-{index}"))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("{} {name}", tr::REMOVE.get()))
+                    .tooltip(feed::says(name.clone()))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .gap(px(5.))
+                    .items_center()
+                    .rounded(px(7.))
+                    .flex_none()
+                    .bg(look.selected)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(look.hover))
+                    .child(icon("file-text", 14., look.dim))
+                    .child(div().min_w_0().flex_1().truncate().child(name.clone()))
+                    .child(icon("x", 14., look.text))
+                    .on_click(cx.listener(move |composer, _, _, cx| {
+                        composer.remove_answer_file(&step, &path, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let choose = step.clone();
+        buttons.push(
+            action("answer-attach", tr::ANSWER_ATTACH.get(), false, look)
+                .when(loading, |d| d.opacity(0.45))
+                .on_click(cx.listener(move |c, _, w, cx| c.choose_answer_files(&choose, w, cx))),
+        );
+        if composer.model.read(cx).home_folder().is_some() {
+            let paste = step.clone();
+            buttons.push(
+                action("answer-paste", tr::PASTE_IMAGE.get(), false, look)
+                    .when(loading, |d| d.opacity(0.45))
+                    .on_click(cx.listener(move |c, _, w, cx| c.paste_answer_image(&paste, w, cx))),
+            );
+        }
+        if attached {
+            let label = if composer.draft(cx).files.is_empty() {
+                words
+            } else {
+                tr::ANSWER_ONLY_FILES.get()
+            };
+            buttons.push(
+                action("next", label, true, look)
+                    .when(loading, |d| d.opacity(0.45))
+                    .on_click(cx.listener(move |c, _, w, cx| c.answer_with_files(&step, w, cx))),
+            );
+        }
+    }
+    if question.many && !attached {
+        buttons.push(
+            action("next", words, true, look)
+                .when(walk.ticked.is_empty(), |d| d.opacity(0.45))
+                .on_click(cx.listener(|composer, _, _, cx| composer.pick(None, cx))),
+        );
+    }
+    Some((question.text.clone(), body, buttons))
 }
 
 fn say(

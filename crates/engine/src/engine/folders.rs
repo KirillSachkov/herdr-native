@@ -101,6 +101,7 @@ fn sending(request: &Request) -> bool {
             | Request::Send { .. }
             | Request::JoinQueue { .. }
             | Request::Schedule { .. }
+            | Request::AnswerFiles { .. }
             | Request::SendEarly { .. }
             | Request::ResumeInterrupted { .. }
             | Request::Pass { .. }
@@ -241,6 +242,7 @@ impl Engine {
             | Request::Send { chat, .. }
             | Request::JoinQueue { chat, .. }
             | Request::Schedule { chat, .. }
+            | Request::AnswerFiles { chat, .. }
             | Request::SendEarly { chat, .. }
             | Request::ResumeInterrupted { chat, .. }
             | Request::Rewrite { chat, .. }
@@ -298,6 +300,7 @@ impl Engine {
             project: None,
             files: match request {
                 Request::Schedule { message, .. } => message.files.clone(),
+                Request::AnswerFiles { reply, .. } => reply.paths(),
                 _ => vec![],
             },
         })
@@ -335,10 +338,13 @@ impl Engine {
                 };
                 match outcome {
                     Ok(Verified { stamps, .. })
-                        if matches!(call.request, Request::Schedule { .. }) =>
+                        if matches!(
+                            call.request,
+                            Request::Schedule { .. } | Request::AnswerFiles { .. }
+                        ) =>
                     {
                         // Only the engine's own reader can supply these observations.
-                        // A schedule never needs to load an older prefix of history.
+                        // Neither action needs to load an older prefix of history.
                         (call.id, self.asked_checked(client, call.request, stamps)?)
                     }
                     Ok(Verified { project, .. }) => {

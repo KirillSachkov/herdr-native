@@ -26,6 +26,7 @@ impl Field {
                 header: header.into(),
                 text: prompt.trim().into(),
                 many,
+                attachments: false,
                 options: vec![],
             },
             ids: vec![],
@@ -78,6 +79,18 @@ impl Field {
                 }
             }
         }
+        let free = if f.custom {
+            &root[format!("{key}_custom")]
+        } else {
+            spec
+        };
+        f.card.attachments = (f.custom || f.card.options.is_empty())
+            && free["type"] == "string"
+            && free["format"].is_null()
+            && free["enum"].is_null()
+            && free["const"].is_null()
+            && free["writeOnly"] != true
+            && free["isSecret"] != true;
         f
     }
     fn simplify(&mut self) {
@@ -191,6 +204,9 @@ impl Form {
                             o.get("id").cloned().unwrap_or_else(|| label.into()),
                         );
                     }
+                    field.card.attachments = matches!(style, Style::Qwen | Style::Grok)
+                        && item["isSecret"] != true
+                        && item["allowCustom"] != false;
                     fields.push(field);
                 }
             }

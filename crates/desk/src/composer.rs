@@ -1,6 +1,7 @@
 //! The message field with all that stands over it: what is asked, what waits
 //! for the end of the turn, the tasks of the agent.
 
+pub(crate) mod answer_files;
 pub(crate) mod chips;
 mod commands;
 mod comments;
@@ -71,6 +72,7 @@ pub struct Composer {
     goals: goals::Goals,
     /// The way through the ask on the screen.
     pub(crate) walk: Option<Walk>,
+    pub(crate) reading_answer: Option<u64>,
     pub(crate) child: Option<String>,
     pub(crate) tasks_open: bool,
     /// The list of tasks the person took away, until it changes.
@@ -255,6 +257,7 @@ impl Composer {
             later: Default::default(),
             goals: Default::default(),
             walk: None,
+            reading_answer: None,
             child: None,
             tasks_open: false,
             tasks_off: None,
@@ -524,9 +527,22 @@ impl Composer {
             let own = || asks.iter().find(|a| a.from.is_none());
             asks.iter().find(on_screen).or_else(own).or(asks.first())
         });
+        let current_files = |w: &Walk| {
+            w.files.as_ref().is_none_or(|selection| {
+                model
+                    .desk
+                    .row(&w.chat)
+                    .and_then(|row| answer_files::target(row, &w.ask))
+                    .as_ref()
+                    == Some(&selection.expected)
+            })
+        };
         let same = match (ask, &self.walk) {
             (Some(ask), Some(walk)) => {
-                Some(walk.chat.as_str()) == chat && walk.turn == turn && ask == walk.ask.as_ref()
+                Some(walk.chat.as_str()) == chat
+                    && walk.turn == turn
+                    && ask == walk.ask.as_ref()
+                    && current_files(walk)
             }
             (None, None) => true,
             _ => false,
@@ -538,7 +554,12 @@ impl Composer {
             self.walk = ask.zip(chat).map(|(ask, chat)| {
                 let now = Instant::now();
                 match previous {
-                    Some(w) if w.chat == chat && w.turn == turn && w.ask.as_ref() == ask => {
+                    Some(w)
+                        if w.chat == chat
+                            && w.turn == turn
+                            && w.ask.as_ref() == ask
+                            && current_files(&w) =>
+                    {
                         w.returning(now)
                     }
                     _ => Walk::new(chat, ask, turn, now),
@@ -576,6 +597,7 @@ impl Composer {
     fn can_answer(&self, cx: &App) -> bool {
         let model = self.model.read(cx);
         !model.restarting()
+            && self.answer_file_state_ok(cx)
             && self
                 .walk
                 .as_ref()
@@ -838,14 +860,7 @@ impl Composer {
                     .iter()
                     .filter(|n| model.desk.kept.notes.all.contains(n));
                 let ids = earlier.chain(notes.iter()).map(|n| n.id.clone()).collect();
-                model.answer(
-                    walk.chat.clone(),
-                    walk.ask.id.clone(),
-                    answer,
-                    words,
-                    ids,
-                    cx,
-                );
+                model.answer(walk, answer, words, ids, cx);
             });
         } else {
             walk.earlier.extend(notes);

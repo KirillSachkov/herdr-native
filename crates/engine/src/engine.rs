@@ -2122,6 +2122,7 @@ impl Engine {
             | Request::Deliver { chat, .. }
             | Request::Reorder { chat, .. }
             | Request::Answer { chat, .. }
+            | Request::AnswerFiles { chat, .. }
             | Request::Stop { chat, .. }
             | Request::StopJob { chat, .. }
             | Request::Set { chat, .. }
@@ -2360,6 +2361,12 @@ impl Engine {
             Request::Unqueue { message, .. } => {
                 let taken = chat.unqueue(&message);
                 late = taken.is_none().then_some(Refusal::Sent);
+            }
+            Request::AnswerFiles { reply, .. } => {
+                if !self.clients.get(client).is_some_and(|c| c.known) {
+                    return Ok(Some(Refusal::Unknown));
+                }
+                late = chat.answer_files(*reply, stamps.len()).err();
             }
             Request::Answer { ask, answer, .. } => {
                 late = (!chat.answer(ask, answer)).then(|| {

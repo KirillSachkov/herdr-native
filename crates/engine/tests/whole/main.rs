@@ -47,6 +47,7 @@ macro_rules! with_each {
 }
 
 // After the macro, which it uses.
+mod answer_files;
 mod back;
 mod changes;
 mod goals;

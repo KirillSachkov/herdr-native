@@ -80,6 +80,8 @@ On Windows Server the installer, Cyrillic paths with spaces, import, native Powe
 
 The inbox, queue explanations and two visible conversations passed the window checks in both themes. The Kit 0.23 feed passed both themes through 5,000 turns. Child notifications now group by parent, with a separate link and error state per child. The window can now review interrupted turns before continuing, quote a selection, return a completed side answer or append the original prompt with Alt+Enter. The shortcut searches this chat. A separate palette action finds the latest 60 matching prompts across open and closed local chats. Only a click or Enter fetches the full words for the draft, without attachments.
 
+Eligible local free-text questions have [their own attachment controls](architecture.md#answering-with-files). The agent receives paths. An ordinary message with a file in its draft stays independent of the question.
+
 The [queue](architecture.md#holding-and-combining-messages) lets a person combine waiting prompts, opt into five seconds to undo or choose a local date and time. The engine asks again after a missed deadline. If an attachment changes, disappears or gets replaced while the draft waits, take it back to review the new file.
 
 An optional switch draws common LaTeX expressions in replies and Markdown previews. Like [T3 Code](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/docs/user/appearance.md#L19-L25), the initial setting is off. Copying preserves the delimiters. The native parser handles fractions, roots, Greek letters and scripts with bounded depth. Unsupported syntax, matrices and macros stay as source. Code blocks, prices and the composer keep their normal display.

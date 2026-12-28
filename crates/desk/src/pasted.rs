@@ -30,7 +30,7 @@ pub(crate) fn keep(folder: &Path, kind: &str, data: &[u8]) -> std::io::Result<Pa
 }
 
 /// As agents take pictures: what they don't know becomes a PNG.
-fn as_known(picture: &gpui::Image) -> Option<(&'static str, Vec<u8>)> {
+pub(crate) fn as_known(picture: &gpui::Image) -> Option<(&'static str, Vec<u8>)> {
     use ImageFormat::*;
     if matches!(picture.format, Png | Jpeg | Gif | Webp | Svg) {
         return Some((picture.format.extension(), picture.bytes.clone()));

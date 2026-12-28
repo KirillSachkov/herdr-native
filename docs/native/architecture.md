@@ -646,6 +646,12 @@ A file on the clipboard, its path as text, and its pixels are distinct actions. 
 
 Saving a copy writes a temporary file beside the requested destination and publishes the finished bytes without replacement. A second save can choose a numbered name. The notice holds the actual name returned by the filesystem.
 
+## Answering with files
+
+The local desktop card can add files and explicitly paste a picture, following [T3 Code’s separate answer attachments](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/docs/user/question-attachments.md#L1-L14). Each step keeps its own choices. A refusal lets the person replace an earlier file without discarding other answers. Ordinary composer attachments stay with the draft. There is no clipboard read until a click. Dropping an unsubmitted form frees its temporary pictures.
+
+Wire 45 defaults this capability off. Permission requests, fixed choices, a child shown through its parent, remote sessions and WSL have no attachment controls. A supported form carries up to 100 selections across all steps. The engine checks files off its main loop, then checks the session, exact form, destination, turn and prior answer again. The bridge delivers an escaped list of paths as answer text. A lost receipt leaves a warning to verify the result before resending. The client never replays it.
+
 ## Interactive answers
 
 `feed::visual` reads fenced JSON. Its expression parser has local scalar names, a closed set of math functions, short circuiting, size and depth limits, and a budget for repeated output. The order of object members matters in `let`. A malformed block produces a local error. While the fence grows it occupies one placeholder. Pages of source files keep their code.

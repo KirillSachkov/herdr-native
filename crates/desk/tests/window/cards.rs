@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod answer_files;
+
 fn blocked(asks: Vec<Ask>) -> Head {
     Head {
         status: Status::Blocked,
@@ -41,6 +43,7 @@ pub(super) fn question(id: &str, texts: &[&str]) -> Ask {
         header: String::new(),
         text: text.to_string(),
         many: false,
+        attachments: false,
         options: ["red", "blue"]
             .map(|label| Choice {
                 label: label.into(),

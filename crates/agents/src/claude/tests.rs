@@ -460,7 +460,7 @@ fn a_question_is_answered_in_the_words_of_the_protocol() {
     let AskWhat::Questions { questions } = &c.talk.head().asks[0].what else {
         panic!()
     };
-    assert!(questions[0].many && questions[0].options[0].about == "A");
+    assert!(questions[0].attachments && questions[0].many && questions[0].options[0].about == "A");
     let chosen = Answer::Chosen([("0".to_owned(), vec!["a".to_owned(), "b".to_owned()])].into());
     let lines = c.go(&[("1".into(), chosen.clone())], false);
     assert_eq!(

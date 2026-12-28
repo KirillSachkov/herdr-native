@@ -82,6 +82,7 @@ pub(crate) fn command(cmd: Command, folder: Option<&str>) -> Result<Command> {
 pub(crate) fn accepts(paths: &Paths, request: &talk::wire::Request) -> bool {
     use talk::wire::Request::*;
     let path = match request {
+        AnswerFiles { .. } => return false,
         Branches { folder }
         | Kit { folder, .. }
         | New { folder, .. }

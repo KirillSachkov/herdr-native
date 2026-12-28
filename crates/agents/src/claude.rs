@@ -992,6 +992,7 @@ fn question(request: &Value) -> AskWhat {
                 header: text(q, "header").into(),
                 text: text(q, "question").into(),
                 many: q["multiSelect"] == true,
+                attachments: q["isSecret"] != true && q["allowCustom"] != false,
                 options: list(&q["options"]).map(choice).collect(),
             };
             AskWhat::Questions {

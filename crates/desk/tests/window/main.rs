@@ -203,6 +203,7 @@ impl Scene {
                             | Request::ResumeInterrupted { .. }
                             | Request::Pass { .. }
                             | Request::Answer { .. }
+                            | Request::AnswerFiles { .. }
                     ) {
                         sent.set(id);
                     }
@@ -893,6 +894,7 @@ fn questions_are_answered_one_after_another(cx: &mut TestAppContext) {
         header: String::new(),
         text: format!("which {id}"),
         many,
+        attachments: false,
         options: ["red", "blue"]
             .map(|label| Choice {
                 label: label.into(),

@@ -365,6 +365,7 @@ enum Asked {
         chat: String,
         ask: String,
         draft: Draft,
+        files: bool,
     },
 }
 
@@ -1011,6 +1012,8 @@ impl Model {
             } => {
                 let goal = matches!(self.asked.get(&to), Some(Asked::Goal(_)));
                 let queue_intent = matches!(self.asked.get(&to), Some(Asked::QueueIntent));
+                let file_answer =
+                    matches!(self.asked.get(&to), Some(Asked::Answer { files: true, .. }));
                 let scheduled = matches!(
                     self.asked.get(&to),
                     Some(Asked::Send {
@@ -1019,6 +1022,11 @@ impl Model {
                     })
                 );
                 let words = match error {
+                    Refusal::Restarting if file_answer => {
+                        self.refused(to, cx);
+                        self.say(tr::CHECK_THREADS_BEFORE_RETRY.get().into(), cx);
+                        return;
+                    }
                     Refusal::Restarting => {
                         if queue_intent || goal {
                             self.asked.remove(&to);
@@ -1033,6 +1041,7 @@ impl Model {
                     Refusal::NoChat => tr::THERE_IS_NO_SUCH_THREAD_ANY.get(),
                     Refusal::NoAgent => tr::THERE_IS_NO_SUCH_AGENT.get(),
                     Refusal::MissingFolder => tr::FOLDER_IS_GONE.get(),
+                    Refusal::FolderUnavailable if file_answer => tr::ANSWER_PATH_LOST.get(),
                     Refusal::FolderUnavailable => tr::FOLDER_UNAVAILABLE.get(),
                     Refusal::Midway => tr::CANNOT_REWIND_MID_TURN.get(),
                     Refusal::NoMessage => tr::THAT_MESSAGE_IS_ALREADY_GONE.get(),
@@ -1996,7 +2005,7 @@ impl Model {
     }
 
     pub(crate) fn keep_form(&self, walk: crate::walk::Walk) {
-        if (walk.at > 0 || !walk.ticked.is_empty())
+        if (walk.at > 0 || !walk.ticked.is_empty() || walk.files.is_some())
             && let Some(open) = self.open.iter().find(|o| o.chat == walk.chat)
             && open.head.asks.contains(&walk.ask)
             && self
@@ -2521,25 +2530,41 @@ impl Model {
     /// Keep a retry tied to the exact question, including a child's card.
     pub(crate) fn answer(
         &mut self,
-        chat: String,
-        ask: String,
+        walk: &crate::walk::Walk,
         answer: Answer,
         draft: Draft,
         notes: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        self.new_target(cx);
-        let id = self.ask_with_notes(
+        let chat = walk.chat.clone();
+        let ask = walk.ask.id.clone();
+        let request = if let Some(files) = &walk.files {
+            let Answer::Chosen(answers) = answer else {
+                return;
+            };
+            Request::AnswerFiles {
+                chat: chat.clone(),
+                reply: Box::new(files.checked(answers)),
+            }
+        } else {
             Request::Answer {
                 chat: chat.clone(),
                 ask: ask.clone(),
                 answer,
-            },
-            &notes,
-            cx,
-        );
+            }
+        };
+        self.new_target(cx);
+        let id = self.ask_with_notes(request, &notes, cx);
         self.field_request = Some(id);
-        self.asked.insert(id, Asked::Answer { chat, ask, draft });
+        self.asked.insert(
+            id,
+            Asked::Answer {
+                chat,
+                ask,
+                draft,
+                files: walk.files.is_some(),
+            },
+        );
         cx.emit(Happened::Field);
         cx.notify();
     }

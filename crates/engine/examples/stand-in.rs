@@ -908,7 +908,7 @@ impl Dialect for Codex {
         let options =
             json!([{"label": "red", "description": ""}, {"label": "blue", "description": ""}]);
         out(
-            json!({"id": id, "method": "item/tool/requestUserInput", "params": {"threadId": self.thread, "questions": [{"id": "0", "header": "Colour", "question": "Which colour?", "options": options}]}}),
+            json!({"id": id, "method": "item/tool/requestUserInput", "params": {"threadId": self.thread, "questions": [{"id": "0", "header": "Colour", "question": "Which colour?", "isOther":true, "options": options}]}}),
         );
     }
 

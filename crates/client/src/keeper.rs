@@ -433,6 +433,7 @@ fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
             | Request::JoinQueue { .. }
             | Request::SendEarly { .. }
             | Request::Goal { .. }
+            | Request::AnswerFiles { .. }
             | Request::ContinueAfterLimit { .. }
             | Request::WorkSettings { .. }
             | Request::Ports { .. }
@@ -566,6 +567,24 @@ fn reconnect_does_not_repeat_a_work_setting_a_continuation_or_a_stop() {
             chat: "shop".into(),
             expected: Box::new(talk::goal::Target::new(&talk::wire::Row::default(), None)),
             action: talk::goal::Action::Resume,
+        },
+        Request::AnswerFiles {
+            chat: "shop".into(),
+            reply: Box::new(talk::answer_files::WithFiles {
+                expected: talk::answer_files::Target {
+                    chat: "shop".into(),
+                    opened: 1,
+                    turn: 2,
+                    to: talk::dispatch::Destination::from(&talk::wire::Row::default()),
+                    ask: talk::Ask {
+                        id: "q".into(),
+                        from: None,
+                        what: talk::AskWhat::Questions { questions: vec![] },
+                    },
+                },
+                answers: Default::default(),
+                files: Default::default(),
+            }),
         },
         Request::SendEarly {
             chat: "shop".into(),

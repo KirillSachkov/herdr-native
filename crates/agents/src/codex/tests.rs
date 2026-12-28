@@ -1018,9 +1018,21 @@ fn a_card_says_what_is_being_given_and_gives_that() {
         Answer::Chosen(chosen),
     );
     assert!(
-        matches!(&what, AskWhat::Questions { questions } if questions[0].options[0].label == "red")
+        matches!(&what, AskWhat::Questions { questions } if questions[0].options[0].label == "red" && !questions[0].attachments)
     );
     assert_eq!(given, json!({"answers": {"color": {"answers": ["red"]}}}));
+    let (what, _) = ask(
+        "item/tool/requestUserInput",
+        json!({"questions":[
+            {"id":"custom","question":"Which?","isOther":true,"options":[{"label":"red"}]},
+            {"id":"secret","question":"Key?","isOther":true,"isSecret":true},
+            {"id":"plain","question":"What?"}
+        ]}),
+        Answer::Chosen(BTreeMap::new()),
+    );
+    assert!(
+        matches!(what,AskWhat::Questions{questions} if questions.iter().map(|q|q.attachments).eq([true,false,true]))
+    );
 }
 
 #[test]

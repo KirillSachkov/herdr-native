@@ -111,6 +111,7 @@ fn the_empty_field_says_what_it_is_for(cx: &mut TestAppContext) {
             header: String::new(),
             text: "Which?".into(),
             many: false,
+            attachments: false,
             options: vec![],
         }],
     };

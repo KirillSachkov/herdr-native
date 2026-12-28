@@ -1,5 +1,6 @@
 //! One chat: its conversation, the bridge to its agent and the host that holds it.
 
+mod answer_files;
 pub(crate) mod attachments;
 mod goals;
 mod later;
