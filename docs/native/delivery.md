@@ -58,7 +58,7 @@ Work on 1–4 can overlap. Use the same engine and page contracts in 5. Measure 
 
 **7 · CF, CO, QU, QP and accepted additions to Agents, Composer, Feed, Threads and The app.** Search and outline already navigate unloaded history. Bring questions and replies together, show what blocks a queued message and resume interrupted work explicitly. Keep drafts and permissions independent across two visible conversations. Group child notices without losing a failure, following [bb](https://github.com/get-bb/bb/blob/12ebafd436d09bcdb1e5c3643d3ae234ddcde06a/apps/server/src/services/threads/child-thread-notifications.ts#L95-L119). Verify stale responses, side questions, paste, quotes, history, agent configuration and notice controls. Use the priority 3 rows for follow-on composing, multi-thread, settings and agent controls.
 
-The inbox, queue explanations and two visible conversations passed the window checks in both themes. Child notifications and the Kit 0.23 feed are tracked separately in the same ticket.
+The inbox, queue explanations and two visible conversations passed the window checks in both themes. The Kit 0.23 feed passed both themes through 5,000 turns. Child notifications and additional composing controls remain in this ticket.
 
 ## Review
 

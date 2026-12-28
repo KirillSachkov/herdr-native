@@ -2,8 +2,10 @@
 
 use super::bits::*;
 use super::*;
+mod run;
 
-/// Lines of an output that are shown from each of its ends.
+/// Lines from each end of plain tool details. The command and its
+/// output use independent scrolling panes and are never abbreviated.
 const ENDS: usize = 30;
 /// Lines of a change that are shown.
 const LINES: usize = 60;
@@ -17,11 +19,10 @@ impl Feed {
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let back =
-            |i: &Item| matches!(&i.body, Body::Step(s) if s.back && s.state == StepState::Runs);
+        let info = self.rows.activity(row);
         let words = match time(self.rows.turn(row.place)) {
             // What it began goes on, whatever was said since.
-            Some(_) if self.rows.turn(row.place).any(back) => {
+            Some(_) if info.background => {
                 let since = self.rows.item(row.place).map_or(0, |i| i.at);
                 let ms = now().saturating_sub(since);
                 format!("{} {}", tr::WORKS_FOR.get(), running(ms))
@@ -29,7 +30,7 @@ impl Feed {
             Some((ms, _)) if ms > 0 => {
                 format!("{} {}", tr::WORKED_FOR.get(), took(ms))
             }
-            _ => acts::summary(self.rows.turn(row.place)),
+            _ => info.label.clone(),
         };
         let mark = if open {
             "chevron-down"
@@ -41,14 +42,21 @@ impl Feed {
             .aria_expanded(open)
             .debug_selector(|| format!("worked: {words}"))
             .flex()
+            .min_w_0()
             .items_center()
             .gap(px(5.))
             .h(px(26.))
-            .child(words)
+            .child(div().min_w_0().truncate().child(words))
             .child(icon(mark, 12., look.dim))
-            .tooltip(says(acts::summary(self.rows.turn(row.place))))
+            .tooltip(says(info.label.clone()))
             .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)));
-        div().flex().child(line).into_any_element()
+        div()
+            .flex()
+            .gap(px(12.))
+            .items_center()
+            .child(line)
+            .children(self.failure(index, &info, look, cx))
+            .into_any_element()
     }
 
     /// An action in one line. `works`: it goes on.
@@ -88,7 +96,7 @@ impl Feed {
         &self,
         index: usize,
         item: &Item,
-        _open: bool,
+        open: bool,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -96,6 +104,7 @@ impl Feed {
             let words = tr::THINKING.get().to_owned();
             return self
                 .line(index, "brain", words, false, look)
+                .aria_expanded(open)
                 .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
                 .into_any_element();
         };
@@ -103,7 +112,7 @@ impl Feed {
             return self.kid(index, item, step, look, cx);
         }
         let (mark, mut words) = acts::title(&step.act, &self.folder);
-        if step.edits.len() > 1 {
+        if step.edits.len() > 1 && !matches!(step.act, Act::Run { .. }) {
             words = format!("{}: {}", tr::EDITED_FILES.get(), step.edits.len());
         }
         let works = step.state == StepState::Runs && !step.back;
@@ -129,14 +138,30 @@ impl Feed {
         let news = last.map(|line| acts::line(line, 120));
         // There is nothing to unfold in what was only read.
         let reads = match &step.act {
-            Act::Read { path } if step.pictures.is_empty() => Some(path.clone()),
+            Act::Read { path } if step.pictures.is_empty() && step.state != StepState::Failed => {
+                Some(path.clone())
+            }
             _ => None,
         };
         let menu = match &step.act {
             Act::Read { path } | Act::Edit { path } | Act::Write { path } => Some(path.clone()),
             _ => None,
         };
+        let exact = run::purpose(&step.act).map(|name| std::mem::replace(&mut words, name.into()));
         self.line(index, mark, words, works, look)
+            .when(reads.is_none(), |d| d.aria_expanded(open))
+            .when_some(exact, |d, command| {
+                d.aria_description(command.clone())
+                    .tooltip(says(command.clone()))
+                    .child(
+                        small(look)
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .debug_selector(|| format!("command: {command}"))
+                            .child(self.marked(command, look)),
+                    )
+            })
             .when_some(menu, |d, path| {
                 d.on_mouse_up(gpui::MouseButton::Right, Self::file_menu(path, cx))
             })
@@ -169,6 +194,7 @@ impl Feed {
         item: &Item,
         task: Option<bool>,
         look: Look,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Body::Step(step) = &item.body else {
@@ -179,14 +205,15 @@ impl Feed {
             let parts = self.kid_detail(index, item, step, task == Some(true), look, cx);
             return under().child(frame(look).child(parts)).into_any_element();
         }
-        let title = acts::title(&step.act, &self.folder).1;
+        let command = match &step.act {
+            Act::Run { command, about } => Some(if command.is_empty() { about } else { command })
+                .filter(|text| !text.is_empty()),
+            _ => None,
+        };
         let asked = match &step.act {
-            Act::Run { command, .. } if !command.is_empty() && *command != title => {
-                Some(command.clone())
-            }
-            Act::Other { input, .. } if !input.is_empty() => Some(input.clone()),
-            Act::Picture { prompt } if !prompt.is_empty() => Some(prompt.clone()),
-            Act::Tell { text, .. } => Some(text.clone()),
+            Act::Other { input, .. } if !input.is_empty() => Some(input),
+            Act::Picture { prompt } if !prompt.is_empty() => Some(prompt),
+            Act::Tell { text, .. } => Some(text),
             _ => None,
         };
         let page = match &step.act {
@@ -211,14 +238,14 @@ impl Feed {
         };
         let output = !step.out.is_empty()
             && !matches!(step.act, Act::Ask { .. } | Act::Plan { .. })
-            && (step.edits.is_empty() || step.state == StepState::Failed);
+            && (command.is_some() || step.edits.is_empty() || step.state == StepState::Failed);
         let nothing = asked.is_none()
             && page.is_none()
             && told.is_empty()
             && path.is_none()
             && step.edits.is_empty()
             && !output;
-        if nothing && !step.pictures.is_empty() {
+        if nothing && command.is_none() && !step.pictures.is_empty() {
             return under().child(self.made(item, cx)).into_any_element();
         }
         let words = match step.state {
@@ -240,7 +267,15 @@ impl Feed {
             .when(page.is_some(), |d| {
                 d.debug_selector(|| "plan-detail".into())
             })
-            .children(asked.map(|text| code(look.text).child(self.marked(text, look))))
+            .children(command.map(|cmd| self.log_pane(item, true, cmd, look, window, cx)))
+            .children(asked.map(|text| {
+                let shown = if self.sought.as_ref().is_some_and(|p| p.is_in(text)) {
+                    text.clone()
+                } else {
+                    ends(text)
+                };
+                code(look.text).child(self.marked(shown, look))
+            }))
             .children(page.map(|text| self.markdown(named(&item.id, "page"), text, cx)))
             .when(!told.is_empty(), |d| {
                 d.child(
@@ -255,11 +290,7 @@ impl Feed {
                     .map(|e| change(e, &self.folder, look, LINES)),
             )
             .when(output, |d| {
-                d.child(
-                    code(look.muted)
-                        .debug_selector(|| "step-output".into())
-                        .child(self.marked(ends(&step.out), look)),
-                )
+                d.child(self.log_pane(item, false, &step.out, look, window, cx))
             })
             .children(words.map(|w| {
                 div()
@@ -272,6 +303,65 @@ impl Feed {
             .child(frame)
             .when(!step.pictures.is_empty(), |d| d.child(self.made(item, cx)))
             .into_any_element()
+    }
+
+    fn log_pane(
+        &self,
+        item: &Item,
+        command: bool,
+        value: &str,
+        look: Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (key, heading, tip, color) = if command {
+            ("command", tr::COMMAND, tr::COPY_COMMAND, look.text)
+        } else {
+            ("output", tr::OUTPUT, tr::COPY_OUTPUT, look.muted)
+        };
+        let state =
+            window.use_keyed_state(named(&item.id, key), cx, |_, _| gpui::ScrollHandle::new());
+        let scroll = state.read(cx).clone();
+        let max = (self.size.height / 3.).clamp(px(100.), px(240.));
+        let value: SharedString = value.to_owned().into();
+        let body = code(color)
+            .flex_none()
+            .pr(px(10.))
+            .debug_selector(|| format!("step-{key}"))
+            .child(self.marked(value.clone(), look));
+        let copy = self.copy_button(
+            format!("{key}-{}", item.id).into(),
+            tip.get(),
+            look,
+            cx,
+            move |_| value.to_string(),
+        );
+        let heading = small(look)
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(heading.get())
+            .child(copy);
+        let pane = div()
+            .id(named(&item.id, &format!("log-{key}")))
+            .debug_selector(|| format!("log-{key}"))
+            .w_full()
+            .max_h(max)
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .child(body);
+        let bar = gpui_base::Scrollbar::vertical(&scroll);
+        let wrapper = div()
+            .relative()
+            .w_full()
+            .on_scroll(move |_, _, cx| {
+                if scroll.max_offset().y > px(0.) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(pane)
+            .child(div().absolute().inset_0().child(bar));
+        div().w_full().min_w_0().child(heading).child(wrapper)
     }
 }
 

@@ -11,36 +11,146 @@ fn working(cx: &mut TestAppContext, items: Vec<Item>) -> Scene {
 }
 
 #[gpui::test]
-fn the_two_latest_actions_move_under_a_group_the_reader_can_open(cx: &mut TestAppContext) {
-    let call = |n| {
-        item(
-            &format!("cmd-{n}"),
-            Body::Step(step(run(&format!("test {n}")), StepState::Done)),
-        )
+fn a_live_run_keeps_one_header_its_current_step_and_the_unresolved_failure(
+    cx: &mut TestAppContext,
+) {
+    let call = |n: usize, cmd: &str, state| {
+        let mut action = step(run(cmd), state);
+        if state == StepState::Failed {
+            action.out = "missing cart".into();
+        }
+        item(&format!("cmd-{n}"), Body::Step(action))
     };
-    let mut items = vec![said("u", "check")];
-    items.extend((1..=4).map(call));
-    let mut scene = working(cx, items);
-    assert!(scene.sees("line: test 1") && scene.sees("line: test 4"));
-    for n in 5..=7 {
+    let mut scene = working(
+        cx,
+        vec![said("u", "check"), call(1, "bun test", StepState::Failed)],
+    );
+    assert!(scene.sees("command: bun test") && !scene.sees("steps: 1 step"));
+    let mut header_top = None;
+    for n in 2..=4 {
         scene.hear(Update {
-            items: vec![(n, call(n))],
+            items: vec![(n, call(n, &format!("check {n}"), StepState::Done))],
             ..Default::default()
         });
-        assert!(scene.sees(&format!("line: {n} commands")));
-        for i in 1..=n {
-            assert_eq!(
-                scene.sees(&format!("line: test {i}")),
-                i + 2 > n,
-                "step {i} of {n}"
-            );
-        }
+        let name = format!("line: check {n}");
+        let at = scene.cx.debug_bounds(name.leak()).unwrap().top();
+        assert_eq!(*header_top.get_or_insert(at), at);
+        assert!(scene.sees(&format!("steps: {n} steps")));
+        assert!(scene.sees("failure: 1 failure") && !scene.sees("command: bun test"));
     }
-    scene.click("line: 7 commands");
-    scene.click("line: test 1");
-    assert!(scene.sees("says: No output"));
-    scene.click("line: 7 commands");
-    assert!(!scene.sees("line: test 1") && scene.sees("line: test 7"));
+    let mut back = step(run("serve"), StepState::Runs);
+    back.back = true;
+    scene.hear(Update {
+        items: vec![
+            (5, call(5, "bun test", StepState::Runs)),
+            (6, item("back", Body::Step(back))),
+        ],
+        ..Default::default()
+    });
+    let top = scene.cx.debug_bounds("line: Run tests").unwrap().top();
+    assert_eq!(header_top, Some(top));
+    assert!(scene.sees("steps: 6 steps") && scene.sees("failure: 1 failure"));
+    scene.hear(Update {
+        items: vec![
+            (5, call(5, "bun test", StepState::Done)),
+            (7, text("end", "Finished")),
+        ],
+        ..Default::default()
+    });
+    assert!(scene.sees("line: 6 commands") && !scene.sees("steps: 6 steps"));
+    assert!(scene.sees("failure: Retry passed"));
+    scene.click("failure: Retry passed");
+    assert!(scene.sees("step-output") && scene.sees("line: check 2"));
+    scene.click("copy-output-cmd-1");
+    assert_eq!(scene.copied(), "missing cart");
+    scene.click("line: 6 commands");
+    assert!(!scene.sees("line: check 2") && scene.sees("failure: Retry passed"));
+}
+
+#[gpui::test]
+fn the_finished_turn_links_to_a_failed_read_even_after_another_command_passed(
+    cx: &mut TestAppContext,
+) {
+    let mut read = step(
+        Act::Read {
+            path: "lost.txt".into(),
+        },
+        StepState::Failed,
+    );
+    read.out = "not found".into();
+    let mut scene = Scene::new(
+        cx,
+        Path::new("/w/shop"),
+        vec![
+            said("u", "check"),
+            item("lost", Body::Step(read)),
+            item(
+                "first",
+                Body::Step(step(run("cargo test"), StepState::Failed)),
+            ),
+            item("next", Body::Step(step(run("cargo test"), StepState::Done))),
+            over(text("a", "One problem remains.")),
+        ],
+    );
+    assert!(!scene.sees("step-output"));
+    scene.click("failure: 2 failures");
+    assert!(scene.sees("line: Read lost.txt") && scene.sees("step-output"));
+    scene.click("copy-output-lost");
+    assert_eq!(scene.copied(), "not found");
+    scene.click("line: Read lost.txt");
+    assert!(!scene.sees("step-output") && scene.heard.take().is_empty());
+}
+
+#[gpui::test]
+fn a_step_keeps_its_full_command_and_output_in_separate_scrolling_panes(cx: &mut TestAppContext) {
+    let command = (0..100).map(|i| format!("echo {i}\n")).collect::<String>();
+    let output = (0..100).map(|i| format!("{i}  \n")).collect::<String>();
+    let mut task = step(run(&command), StepState::Done);
+    task.out.clone_from(&output);
+    let mut scene = working(
+        cx,
+        vec![
+            said("u", "run"),
+            item("cmd", Body::Step(task)),
+            text("more", &"other paragraphs\n\n".repeat(120)),
+        ],
+    );
+    scene.cx.update(|_, cx| {
+        scene
+            .feed
+            .update(cx, |feed, cx| assert!(feed.show_step("cmd", cx)))
+    });
+    scene.rest();
+    let offset = |scene: &Scene| {
+        scene
+            .feed
+            .read_with(&scene.cx, |feed, _| feed.list().logical_scroll_top())
+    };
+    let top = offset(&scene);
+    for (name, body, copy, value) in [
+        ("log-command", "step-command", "copy-command-cmd", command),
+        ("log-output", "step-output", "copy-output-cmd", output),
+    ] {
+        let pane = scene.cx.debug_bounds(name).unwrap();
+        assert!(
+            (px(100.)..=px(240.)).contains(&pane.size.height),
+            "{name} {pane:?}"
+        );
+        let original = scene.cx.debug_bounds(body).unwrap();
+        assert!(original.size.height > pane.size.height);
+        for amount in [-240., -5000., -60.] {
+            scene.cx.simulate_event(gpui::ScrollEvent {
+                position: pane.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(amount))),
+                ..Default::default()
+            });
+            scene.rest();
+            assert_eq!(offset(&scene), top, "{name} changed the main feed");
+        }
+        assert!(scene.cx.debug_bounds(body).unwrap().top() < original.top());
+        scene.click(copy);
+        assert_eq!(scene.copied(), value);
+    }
 }
 
 #[gpui::test]
@@ -383,4 +493,260 @@ fn picture_thumbnails_show_tools_only_on_hover_and_copy_keeps_the_gallery_open(
         matches!(&scene.heard.take()[..],[FeedEvent::Picture(p,feed::PictureAction::Menu(_))] if p==&tiny)
     );
     assert!(scene.sees("picture: 2 of 2"));
+}
+
+#[gpui::test]
+fn selection_keeps_the_reply_and_its_steps_in_place_through_the_last_update(
+    cx: &mut TestAppContext,
+) {
+    for finish in ["over", "idle", "user", "snapshot"] {
+        let mut items = vec![
+            said("u", "run"),
+            item("cmd", Body::Step(step(run("check"), StepState::Done))),
+            text("a", "One two.\n\nThree four."),
+        ];
+        let mut scene = working(cx, items.clone());
+        let follows = |scene: &Scene| {
+            scene
+                .feed
+                .read_with(&scene.cx, |f, _| f.list().is_following_tail())
+        };
+        assert!(follows(&scene));
+        let copy = scene.select((2, 4.), (3, 5.), 2);
+        assert_eq!(copy, "One two.\n\nThree");
+        assert!(!follows(&scene), "{finish}");
+        let at = scene.cx.debug_bounds("line: check").unwrap().top();
+        let reply = over(items[2].clone());
+        match finish {
+            "over" => scene.hear(Update {
+                items: vec![(2, reply)],
+                ..Default::default()
+            }),
+            "idle" => scene.head(Head::default()),
+            "user" => scene.hear(Update {
+                items: vec![(3, said("v", "again"))],
+                ..Default::default()
+            }),
+            _ => {
+                items[2] = reply;
+                scene.feed.update(&mut scene.cx, |f, cx| {
+                    f.on_screen(false, cx);
+                    f.reconnect(items, &Head::default(), cx);
+                    f.on_screen(true, cx);
+                });
+                scene.rest();
+            }
+        }
+        assert_eq!(
+            scene.cx.debug_bounds("line: check").unwrap().top(),
+            at,
+            "{finish}"
+        );
+        assert!(!follows(&scene));
+        let selected = scene.cx.update(gpui_base::TextSelection::selected_text);
+        assert_eq!(selected.trim_end(), copy, "{finish}");
+        let held = scene.feed.read_with(&scene.cx, |f, _| f.rows().get(4).part);
+        assert_eq!(held, feed::Part::Worked { open: true }, "{finish}");
+        scene.head(Head::default());
+        assert!(scene.sees("line: check"));
+        scene.cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(300.), px(180.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-20.))),
+            ..Default::default()
+        });
+        scene.rest();
+        assert!(
+            follows(&scene),
+            "{finish}: scrolling to the bottom should resume follow mode"
+        );
+    }
+}
+
+#[gpui::test]
+fn opening_a_step_even_on_a_short_page_pauses_until_a_downward_gesture(cx: &mut TestAppContext) {
+    let mut scene = working(
+        cx,
+        vec![
+            said("u", "start"),
+            item("cmd", Body::Step(step(run("check"), StepState::Done))),
+        ],
+    );
+    let follows = |scene: &Scene| {
+        scene
+            .feed
+            .read_with(&scene.cx, |f, _| f.list().is_following_tail())
+    };
+    scene.click("line: check");
+    assert!(!follows(&scene));
+    let y = scene.cx.debug_bounds("line: check").unwrap().top();
+    scene.hear(Update {
+        items: vec![(2, text("reply", &"new paragraph\n\n".repeat(75)))],
+        ..Default::default()
+    });
+    assert!(scene.sees("to-end"));
+    scene.hear(Update {
+        items: vec![(2, over(text("reply", &"new paragraph\n\n".repeat(75))))],
+        ..Default::default()
+    });
+    assert_eq!(scene.cx.debug_bounds("line: check").unwrap().top(), y);
+    assert!(scene.sees("step-command"));
+    scene.click("to-end");
+    assert!(follows(&scene));
+}
+
+#[gpui::test]
+fn streaming_redraws_only_the_nearby_rows_of_a_long_conversation(cx: &mut TestAppContext) {
+    for count in [100, 1_000, 5_000] {
+        let mut items: Vec<_> = (0..count)
+            .flat_map(|i| {
+                [
+                    said(&format!("u{i}"), "Check cart"),
+                    over(text(&format!("r{i}"), "Ready.")),
+                ]
+            })
+            .collect();
+        let place = items.len() + 1;
+        items.push(said("last", "continue"));
+        items.push(text("reply", "I am"));
+        let mut scene = working(cx, items);
+        let draws = |scene: &Scene| scene.feed.read_with(&scene.cx, |f, _| f.rows_drawn());
+        let before = draws(&scene);
+        scene.hear(Update {
+            grown: vec![Grown {
+                place,
+                more: " here".into(),
+            }],
+            ..Default::default()
+        });
+        let measured = draws(&scene) - before;
+        assert!(
+            measured > 0 && measured < 100,
+            "{count} turns, {measured} row views"
+        );
+        scene.feed.read_with(&scene.cx, |f, _| {
+            assert_eq!(f.rows().words(place).unwrap().all(), "I am here");
+            assert!(f.list().is_following_tail());
+            assert!(f.list().logical_scroll_top().item_ix > count * 2);
+        });
+    }
+}
+
+#[gpui::test]
+fn the_clicked_header_below_the_first_paragraph_keeps_its_inset(cx: &mut TestAppContext) {
+    let paragraph = |i| text(&format!("part{i}"), "A paragraph to read.");
+    let mut items: Vec<_> = (0..20).map(paragraph).collect();
+    items.extend((0..3).map(|i| {
+        item(
+            &format!("step{i}"),
+            Body::Step(step(run("check"), StepState::Done)),
+        )
+    }));
+    items.extend((20..100).map(paragraph));
+    let mut scene = working(cx, items);
+    scene.feed.update(&mut scene.cx, |f, cx| {
+        f.list().scroll_to(gpui::ListOffset {
+            item_ix: 16,
+            offset_in_item: px(7.),
+        });
+        cx.notify();
+    });
+    scene.rest();
+    let label = "line: 3 commands";
+    let header = scene.cx.debug_bounds(label).unwrap().top();
+    assert!(header > px(12.));
+    let top = |s: &Scene| {
+        s.feed
+            .read_with(&s.cx, |f, _| f.list().logical_scroll_top())
+    };
+    let first = top(&scene);
+    assert_eq!(first.offset_in_item, px(7.));
+    for open in [true, false, true] {
+        scene.click(label);
+        assert_eq!(scene.sees("line: check"), open);
+        assert_eq!(scene.cx.debug_bounds(label).unwrap().top(), header);
+        assert_eq!(top(&scene), first);
+    }
+}
+
+#[gpui::test]
+fn a_run_split_across_pages_keeps_one_header_and_its_inset_on_return(cx: &mut TestAppContext) {
+    let call = |i: usize| {
+        item(
+            &format!("step{i}"),
+            Body::Step(step(run(&format!("check {i}")), StepState::Done)),
+        )
+    };
+    let mut tail: Vec<_> = (50..56).map(call).collect();
+    tail.push(text("answer", &"Long reply.\n\n".repeat(90)));
+    let mut scene = Scene::new(cx, Path::new("/w/shop"), vec![]);
+    let status = Head {
+        status: Status::Working,
+        ..Default::default()
+    };
+    scene.feed.update(&mut scene.cx, |f, cx| {
+        f.rewatch(50, tail.clone(), &status, cx)
+    });
+    scene.rest();
+    scene.feed.update(&mut scene.cx, |f, cx| {
+        f.list().scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(3.),
+        });
+        cx.notify();
+    });
+    scene.rest();
+    scene.click("line: 6 commands");
+    let header = scene.cx.debug_bounds("line: 6 commands").unwrap().top();
+    assert_eq!(header, px(-3.));
+    let mut earlier = vec![said("u", "check")];
+    earlier.extend((1..50).map(call));
+    scene.feed.update(&mut scene.cx, |f, cx| {
+        assert!(f.older(0, earlier.clone(), cx))
+    });
+    scene.rest();
+    let check = |s: &mut Scene| {
+        assert_eq!(
+            s.cx.debug_bounds("line: 55 commands").unwrap().top(),
+            header
+        );
+        assert!(s.sees("line: check 1"));
+        s.feed.read_with(&s.cx, |f, _| {
+            let at = f.list().logical_scroll_top();
+            assert_eq!((at.item_ix, at.offset_in_item), (1, px(3.)));
+            let headers = (0..f.rows().len())
+                .filter(|&i| matches!(f.rows().get(i).part, feed::Part::Group { .. }));
+            assert_eq!(headers.count(), 1);
+            assert!(!f.list().is_following_tail());
+        });
+    };
+    check(&mut scene);
+    earlier.extend(tail);
+    scene.feed.update(&mut scene.cx, |f, cx| {
+        f.on_screen(false, cx);
+        f.rewatch(0, earlier, &Head::default(), cx);
+        f.on_screen(true, cx);
+    });
+    scene.rest();
+    check(&mut scene);
+}
+
+#[gpui::test]
+fn a_command_with_edits_keeps_the_command_name_and_its_saved_output(cx: &mut TestAppContext) {
+    let mut build = step(run("cargo build"), StepState::Done);
+    build.edits = vec![Edit::of("a", "", "1"), Edit::of("b", "", "2")];
+    build.out = "built\n".into();
+    let mut scene = Scene::new(
+        cx,
+        Path::new("/w/shop"),
+        vec![item("build", Body::Step(build))],
+    );
+    assert!(scene.sees("command: cargo build"));
+    scene.click("line: Build project");
+    for path in ["a", "b"] {
+        assert!(scene.sees(&format!("edit-file: {path}")));
+    }
+    scene.click("copy-command-build");
+    assert_eq!(scene.copied(), "cargo build");
+    scene.click("copy-output-build");
+    assert_eq!(scene.copied(), "built\n");
 }

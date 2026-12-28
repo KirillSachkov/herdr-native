@@ -29,7 +29,7 @@ impl Feed {
                 return false;
             }
         }
-        self.list.pause_following_tail();
+        self.list.set_follow_mode(FollowMode::Normal);
         let Some(phrase) = &self.sought else {
             return true;
         };
@@ -55,7 +55,7 @@ impl Feed {
         let Some(place) = self.rows.place_of(id) else {
             return false;
         };
-        self.list.pause_following_tail();
+        self.list.set_follow_mode(FollowMode::Normal);
         let (changes, row) = self.rows.reveal(place, None);
         changes.into_iter().for_each(|change| self.tell(change));
         if let Some(row) = row {
@@ -78,7 +78,8 @@ impl Feed {
     }
 
     /// A plain text with its marked parts.
-    pub(super) fn marked(&self, text: String, look: Look) -> AnyElement {
+    pub(super) fn marked(&self, text: impl Into<SharedString>, look: Look) -> AnyElement {
+        let text = text.into();
         let Some(phrase) = self.sought.as_ref().filter(|p| p.is_in(&text)) else {
             return text.into_any_element();
         };

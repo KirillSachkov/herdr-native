@@ -139,6 +139,7 @@ pub struct Feed {
     margins: gpui::FocusHandle,
     list: ListState,
     history: history::History,
+    selection: Option<gpui_base::TextSelectionSnapshot>,
     folder: String,
     agent: String,
     terminal: bool,
@@ -265,6 +266,7 @@ impl Feed {
             copied: None,
             asked: false,
             history: Default::default(),
+            selection: None,
             ticks: None,
             on_screen: true,
         }
@@ -384,6 +386,16 @@ impl Feed {
             cx.notify();
             return;
         }
+        if !following
+            && self.page.is_none()
+            && (!live
+                || head.as_ref().is_some_and(|h| h.status == Status::Idle)
+                || update.items.iter().any(|(place, i)| {
+                    (i.over || matches!(i.body, Body::User(_))) && self.rows.is_last(*place)
+                }))
+        {
+            self.rows.inspecting();
+        }
         let change = if live && following && self.page.is_none() && !cx.reduce_motion() {
             self.arrival
                 .apply(&mut self.rows, update, cx.background_executor().now())
@@ -417,6 +429,7 @@ impl Feed {
         self.history.cancel();
         self.history.news = false;
         self.history.wheel = false;
+        self.history.down = false;
         self.return_live();
         self.list.set_follow_mode(FollowMode::Tail);
         self.list.scroll_to_end();
@@ -425,11 +438,31 @@ impl Feed {
 
     pub fn flip(&mut self, index: usize, cx: &mut Context<Self>) {
         // What was pressed stays under the pointer.
-        self.list.pause_following_tail();
+        self.list.set_follow_mode(FollowMode::Normal);
         self.views.invalidate();
         let change = self.rows.flip(index);
         self.tell(change);
         cx.notify();
+    }
+
+    /// Selection is shared by the window. Only pause the conversation in
+    /// which the drag began, and only on a new selection. A deliberate trip
+    /// to the bottom can leave the text highlighted.
+    fn pause_for_selection(&mut self, window: &Window, cx: &App) {
+        if self.page.is_some() {
+            return;
+        }
+        let selection = gpui_base::TextSelection::snapshot(window, cx);
+        let old = std::mem::replace(&mut self.selection, selection);
+        if self.list.is_following_tail()
+            && let Some(s) = selection
+            && s.anchor() != s.cursor()
+            && old.is_none_or(|o| o.anchor() != s.anchor() || o.cursor() != s.cursor())
+            && let Some(points) = s.window_points()
+            && self.list.viewport_bounds().contains(&points.anchor())
+        {
+            self.list.set_follow_mode(FollowMode::Normal);
+        }
     }
 
     /// Tells the list which rows are others now.
@@ -574,20 +607,10 @@ impl Feed {
             (_, None) => div().into_any_element(),
             (Part::Message { whole }, Some(item)) => self.message(index, item, whole, cx),
             (Part::Worked { open }, _) => self.worked(index, row, open, look, cx),
-            (Part::Group { count, open }, _) => {
-                let items = (row.place..row.place + count).filter_map(|n| self.rows.item(n));
-                let mark = if open {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                };
-                self.line(index, mark, acts::summary(items), false, look)
-                    .on_click(cx.listener(move |feed, _, _, cx| feed.flip(index, cx)))
-                    .into_any_element()
-            }
+            (Part::Group { open, .. }, _) => self.group(index, row, open, look, cx),
             (Part::Words { .. }, Some(item)) => self.words(index, item, row, look, cx),
             (Part::Step { open }, Some(item)) => self.step(index, item, open, look, cx),
-            (Part::Detail { task }, Some(item)) => self.detail(index, item, task, look, cx),
+            (Part::Detail { task }, Some(item)) => self.detail(index, item, task, look, window, cx),
             (Part::Pictures, Some(item)) => self.made(item, cx),
             (Part::Note, Some(item)) => turn::note(item, look),
             (Part::Error, Some(item)) => self.error(row, item, look, cx),
@@ -787,6 +810,7 @@ fn has_clock(head: &Head) -> bool {
 impl Render for Feed {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _cost = crate::perf::sample("feed", cx);
+        self.pause_for_selection(window, cx);
         if cx.reduce_motion() || !self.list.is_following_tail() {
             self.arrival = Default::default();
         } else if self.arrival.advance(cx.background_executor().now()) {
@@ -854,6 +878,30 @@ impl Render for Feed {
             .relative()
             .track_focus(&self.margins)
             .key_context("FeedMargins")
+            .on_scroll(cx.listener(|feed, event: &gpui::ScrollEvent, _, _| {
+                if feed.page.is_none() {
+                    let delta = event.delta.pixel_delta(px(20.)).y;
+                    if delta > px(0.) {
+                        feed.list.set_follow_mode(FollowMode::Normal);
+                    }
+                    if delta != px(0.) {
+                        feed.history.down = delta < px(0.);
+                    }
+                }
+            }))
+            .on_mouse_move(
+                cx.listener(|feed, event: &gpui::MouseMoveEvent, window, cx| {
+                    if event.dragging() {
+                        feed.pause_for_selection(window, cx);
+                    }
+                }),
+            )
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|feed, _, window, cx| {
+                    feed.pause_for_selection(window, cx);
+                }),
+            )
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|feed, event: &gpui::MouseDownEvent, window, cx| {

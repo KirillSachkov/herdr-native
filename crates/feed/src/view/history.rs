@@ -2,6 +2,8 @@
 //! share an index but need not be adjacent until the reader reaches it.
 // Paging and edge rules follow KirillSachkov/herdr-kit@53586df6185d23febd9310aaaf6b0b96a27e7b43
 // (herdr/mods/kit/feed.js and conversation.js, MIT, licenses/herdr-kit-MIT.txt).
+// Reading during updates follows KirillSachkov/herdr-kit@89fb043aebce6fcac42a947766b7d8710bc76cc5
+// (herdr/mods/kit/chat.js and feed.js, MIT, licenses/herdr-kit-MIT.txt).
 mod edges;
 mod pages;
 
@@ -26,7 +28,7 @@ pub(super) struct History {
     resume: Option<Mark>,
     pub news: bool,
     pub wheel: bool,
-    top: ListOffset,
+    pub down: bool,
 }
 
 struct Mark {
@@ -242,6 +244,9 @@ impl Feed {
     /// position by identity, not by its old numerical position.
     pub fn rewatch(&mut self, start: usize, items: Vec<Item>, head: &Head, cx: &mut Context<Self>) {
         let mark = self.mark();
+        if mark.is_some() && self.history.live.is_none() {
+            self.rows.inspecting();
+        }
         self.asked = false;
         self.history = History::default();
         self.arrival = Default::default();
@@ -254,6 +259,7 @@ impl Feed {
             .reset(self.rows.len() + usize::from(!self.coming.is_empty()));
         self.list.set_follow_mode(FollowMode::Tail);
         if let Some(mark) = mark {
+            self.list.set_follow_mode(FollowMode::Normal);
             if self.place(&mark.key).is_some() {
                 self.restore(mark);
             } else if head.paged && start > 0 {

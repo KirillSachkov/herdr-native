@@ -3,10 +3,9 @@ use std::collections::HashSet;
 use std::ops::Range;
 use talk::{Act, Body, Head, Item, Phrase, Status, Step, StepState, Time, Update};
 
-/// A group of more actions than this is one line that unfolds.
-const FEW: usize = 4;
-/// Of a longer group so many stay in sight while the agent works.
-const LAST: usize = 2;
+mod activity;
+pub(crate) use activity::Activity;
+
 /// A message longer than this shows its beginning.
 const LONG: (usize, usize) = (900, 14);
 
@@ -74,6 +73,9 @@ pub struct Change {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Fold {
     Turn(String),
+    /// The user was reading as a reply ended. Its fold control goes
+    /// below the displayed content until the user folds it.
+    Inspected(String),
     Group(String),
     Step(String),
     Message(String),
@@ -151,6 +153,7 @@ pub struct Rows {
     /// The agent works on the last turn.
     works: bool,
     flipped: HashSet<Fold>,
+    runs: activity::Runs,
     version: u32,
 }
 
@@ -221,9 +224,11 @@ impl Rows {
         debug_assert!(self.start <= live.start && self.end() >= live.start);
         self.items.truncate(live.start - self.start);
         self.items.extend(live.items);
+        self.keep_front(live.start - self.start);
         self.uncounted = live.uncounted;
         self.works = live.works;
         self.version = self.version.max(live.version);
+        self.runs.clear();
         self.lay(0)
     }
 
@@ -319,6 +324,12 @@ impl Rows {
     pub fn hear(&mut self, update: Update) -> Change {
         self.version += 1;
         let (start, version) = (self.start, self.version);
+        let last = self.items.len().checked_sub(1);
+        let saying = self.works
+            && self
+                .items
+                .last()
+                .is_some_and(|h| !h.item.over && matches!(h.item.body, Body::Text { .. }));
         // The first turn that is not as it was, the last one, and whether the
         // turns after it have to be found anew.
         let (mut from, mut to, mut anew) = (usize::MAX, 0, false);
@@ -387,6 +398,25 @@ impl Rows {
         if from == usize::MAX {
             return self.nothing();
         }
+        // A growing paragraph cannot change any earlier step, even in a
+        // turn with thousands of unfolded commands. Only its pieces move.
+        if saying
+            && !anew
+            && Some(from) == last
+            && to == from
+            && matches!(self.items[from].item.body, Body::Text { .. })
+        {
+            let end = self.rows.len() - 1; // Working
+            let pieces = self.rows[..end]
+                .iter()
+                .rev()
+                .take_while(|r| r.place == start + from && matches!(r.part, Part::Words { .. }))
+                .count();
+            let mut rows = vec![];
+            self.pieces(from, false, &mut rows);
+            return self.replace(end - pieces..end, rows);
+        }
+        self.runs.changed(start + from..=start + to);
         if anew {
             // The turn before may turn out to go on, or to have ended.
             let n = self.turn_of(from.saturating_sub(1));
@@ -405,6 +435,7 @@ impl Rows {
     pub(crate) fn counted(&mut self, added: usize) {
         self.uncounted = false;
         self.start += added;
+        self.runs.clear();
         for row in &mut self.rows {
             row.place += added;
         }
@@ -415,10 +446,68 @@ impl Rows {
         if start + items.len() != self.start {
             return self.nothing();
         }
+        let boundary = self.start - start;
         self.start = start;
+        self.runs.clear();
         let more = items.into_iter().map(|i| Held::new(i, 0));
         self.items.splice(0..0, more);
+        self.keep_front(boundary);
         self.lay(0)
+    }
+
+    /// A page can begin halfway through a group or even a live reply.
+    /// Carry the disclosure choice to its newly discovered beginning.
+    fn keep_front(&mut self, boundary: usize) {
+        if self.flipped.is_empty() || boundary == 0 || boundary >= self.items.len() {
+            return;
+        }
+        let mut first = boundary;
+        while first > 0 && !self.items[first].edge().0 && !self.items[first - 1].item.over {
+            first -= 1;
+        }
+        if first == boundary {
+            return;
+        }
+        for fold in [Fold::Turn, Fold::Inspected] {
+            if self.is_flipped(fold, boundary) {
+                self.flipped.insert(fold(self.items[first].item.id.clone()));
+            }
+        }
+        let Some(old) = (boundary..self.items.len()).find(|&n| !self.is_quiet(n)) else {
+            return;
+        };
+        if self.is_grouped(old) && self.is_flipped(Fold::Group, old) {
+            let mut start = old;
+            for n in (first..boundary).rev() {
+                if self.is_quiet(n) {
+                    continue;
+                }
+                if !self.is_grouped(n) {
+                    break;
+                }
+                start = n;
+            }
+            if start != old {
+                self.flipped
+                    .insert(Fold::Group(self.items[start].item.id.clone()));
+            }
+        }
+    }
+
+    /// Save the reply that is currently mounted, before an over marker
+    /// can create an empty continuation or a new message can replace it.
+    pub(crate) fn inspecting(&mut self) {
+        let Some(turn) = self.turns.last().filter(|_| self.works) else {
+            return;
+        };
+        if self.rows[turn.row..]
+            .iter()
+            .any(|row| matches!(row.part, Part::Group { .. } | Part::Step { .. }))
+        {
+            let id = &self.items[turn.first].item.id;
+            self.flipped.insert(Fold::Turn(id.clone()));
+            self.flipped.insert(Fold::Inspected(id.clone()));
+        }
     }
 
     /// Folds or unfolds what a row is about.
@@ -430,9 +519,28 @@ impl Rows {
         };
         let fold = match part {
             Part::Message { whole: Some(_) } => Fold::Message(id),
-            Part::Worked { .. } => Fold::Turn(id),
+            Part::Worked { .. } => {
+                self.flipped.remove(&Fold::Inspected(id.clone()));
+                Fold::Turn(id)
+            }
             Part::Group { .. } => Fold::Group(id),
-            Part::Step { .. } => Fold::Step(id),
+            Part::Step { open } => {
+                // A lone step may grow into a group while its detail is
+                // being read. The new header inherits that explicit choice.
+                let turn = self.turn_of(place - self.start);
+                let grouped = self.rows_of(turn).any(|i| {
+                    let row = self.rows[i];
+                    matches!(row.part, Part::Group { count, .. } if (row.place..row.place+count).contains(&place))
+                });
+                if self.is_grouped(place - self.start) && !grouped {
+                    if open {
+                        self.flipped.remove(&Fold::Group(id.clone()));
+                    } else {
+                        self.flipped.insert(Fold::Group(id.clone()));
+                    }
+                }
+                Fold::Step(id)
+            }
             Part::Files { .. } => Fold::Files(id),
             Part::Detail { task: Some(_) } => Fold::Task(id),
             _ => return self.nothing(),
@@ -507,14 +615,7 @@ impl Rows {
                     Part::Detail { task: Some(false) } => {
                         at == place && phrase.is_some_and(|p| p.is_in(task(&self.items[n].item)))
                     }
-                    Part::Group { count, open: false } => {
-                        // One that lists its last actions hides the others only.
-                        let is_seen = |k: usize| {
-                            self.rows[k].place == place
-                                && matches!(self.rows[k].part, Part::Step { .. })
-                        };
-                        (at..at + count).contains(&place) && !rows.clone().any(is_seen)
-                    }
+                    Part::Group { count, open: false } => (at..at + count).contains(&place),
                     Part::Worked { open: false } => {
                         !rows.clone().any(|k| self.shows(self.rows[k], place))
                     }
@@ -662,6 +763,10 @@ impl Rows {
         for turn in &mut self.turns[turns.end..] {
             turn.row = turn.row + old.start + new.len() - old.end;
         }
+        self.replace(old, new)
+    }
+
+    fn replace(&mut self, old: Range<usize>, mut new: Vec<Row>) -> Change {
         // The list hears only of what is another row than before.
         let was = &self.rows[old.clone()];
         let alike = |(a, b): &(&Row, &Row)| a == b;
@@ -716,11 +821,15 @@ impl Rows {
         let steps = all.iter().rposition(does).map_or(0, |at| at + 1);
         let says = |n: &usize| matches!(self.items[*n].item.body, Body::Text { .. });
         let said = all[steps..].iter().any(says);
+        let mut held = false;
         let answer = if said && !live && steps > 0 {
             let open = self.is_flipped(Fold::Turn, first);
-            rows.push(about(Part::Worked { open }));
+            held = open && self.is_flipped(Fold::Inspected, first);
+            if !held {
+                rows.push(about(Part::Worked { open }));
+            }
             if open {
-                self.parts(&all[..steps], false, rows);
+                self.parts(&all[..steps], rows);
             } else {
                 let made = all[..steps].iter().filter(|&&n| self.has_picture(n));
                 rows.extend(made.map(|&n| self.row(n, Part::Pictures)));
@@ -729,7 +838,10 @@ impl Rows {
         } else {
             &all[..]
         };
-        self.parts(answer, live, rows);
+        self.parts(answer, rows);
+        if held {
+            rows.push(about(Part::Worked { open: true }));
+        }
         if live {
             return rows.push(Row {
                 place: self.start + end,
@@ -750,55 +862,29 @@ impl Rows {
 
     /// Each unfolded action gets its own virtual row. GPUI measures
     /// only the viewport and its overscan, even in a very long turn.
-    fn parts(&self, items: &[usize], live: bool, rows: &mut Vec<Row>) {
-        let Some(&first) = items.first() else { return };
-        let mut at = 0;
-        let mut spans = Vec::new();
-        if items.len() == 1 {
-            if self.is_grouped(first) {
-                self.step(first, rows);
-            } else {
+    fn parts(&self, mut items: &[usize], rows: &mut Vec<Row>) {
+        while let Some(&first) = items.first() {
+            if !self.is_grouped(first) {
                 self.alone(first, rows);
-            }
-            return;
-        }
-        while at < items.len() {
-            let count = items[at..]
-                .iter()
-                .take_while(|&&n| self.is_grouped(n))
-                .count()
-                .max(1);
-            if count <= FEW {
-                spans.extend((at..at + count).map(|i| i..i + 1));
-            } else {
-                spans.push(at..at + count);
-            }
-            at += count;
-        }
-        for range in spans {
-            let group = &items[range.clone()];
-            if group.len() == 1 {
-                if self.is_grouped(group[0]) {
-                    self.step(group[0], rows);
-                } else {
-                    self.alone(group[0], rows);
-                }
+                items = &items[1..];
                 continue;
             }
-            let open = self.is_flipped(Fold::Group, group[0]);
-            let count = group[group.len() - 1] + 1 - group[0];
+            let length = items.iter().take_while(|&&n| self.is_grouped(n)).count();
+            let (group, rest) = items.split_at(length);
+            items = rest;
+            if group.len() == 1 {
+                self.step(first, rows);
+                continue;
+            }
+            let open = self.is_flipped(Fold::Group, first);
+            let count = group[length - 1] + 1 - first;
             rows.push(Row {
                 version: 0,
-                ..self.row(group[0], Part::Group { count, open })
+                ..self.row(first, Part::Group { count, open })
             });
-            let shown = if open {
-                group
-            } else if live && range.end == items.len() {
-                &group[group.len() - LAST..]
-            } else {
-                &[]
-            };
-            shown.iter().for_each(|&n| self.step(n, rows));
+            if open {
+                group.iter().for_each(|&n| self.step(n, rows));
+            }
         }
     }
 

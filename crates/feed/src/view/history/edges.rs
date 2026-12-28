@@ -107,14 +107,15 @@ impl Feed {
         let total = self.list.max_offset_for_scrollbar().y;
         let off = -self.list.scroll_px_offset_for_scrollbar().y;
         let below = total - off;
-        let was = std::mem::replace(&mut self.history.top, top);
         let moved = std::mem::take(&mut self.history.wheel);
-        if moved {
-            let down = (top.item_ix, top.offset_in_item) > (was.item_ix, was.offset_in_item);
-            if down && !past && below <= px(4.) && top.item_ix + 2 * NEAR >= self.list.item_count()
-            {
-                self.list.set_follow_mode(FollowMode::Tail);
-            }
+        let down = std::mem::take(&mut self.history.down);
+        if moved
+            && down
+            && !past
+            && below <= px(4.)
+            && top.item_ix + 2 * NEAR >= self.list.item_count()
+        {
+            self.list.set_follow_mode(FollowMode::Tail);
         }
         let follow = self.list.is_following_tail();
         if follow && self.history.news {
@@ -156,6 +157,10 @@ impl Feed {
     pub fn scroll_page(&mut self, down: bool, cx: &mut Context<Self>) {
         let distance = (self.list.viewport_bounds().size.height - px(48.)).max(px(32.));
         self.history.wheel = true;
+        self.history.down = down;
+        if !down {
+            self.list.set_follow_mode(FollowMode::Normal);
+        }
         self.list.scroll_by(if down { distance } else { -distance });
         cx.notify();
     }
@@ -170,6 +175,7 @@ impl Feed {
     }
 
     pub(super) fn first_here(&mut self, cx: &mut Context<Self>) {
+        self.list.set_follow_mode(FollowMode::Normal);
         self.list.scroll_to(ListOffset::default());
         cx.notify();
     }

@@ -121,6 +121,8 @@ The engine keeps the creator, parent, outstanding reply and delivery progress wi
 
 ## Feed
 
+A single action opens directly. A longer run has one header, even across a page boundary. Its cached summary records counts by kind and the last unresolved failure. Only a later successful invocation of the very same saved command counts as a retry. The full command and result have separate scroll and copy controls. Selecting an answer or opening a step pauses following until a deliberate move to the bottom. The row under inspection holds its inset while a section or page changes above it.
+
 `crates/feed`: `Blocks` cuts Markdown, `Rows` lays the items of a chat out in rows, `Feed` draws them.
 
 - **A row is one block of Markdown**, or 12 lines of a long code block, or one step. Never a whole answer. Only what is near the screen is parsed and laid out.

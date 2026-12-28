@@ -138,14 +138,14 @@ fn a_finished_turn_shows_its_answer_and_folds_the_way_to_it() {
         "u message",
         "u worked true",
         "a says I look.",
-        "r step",
-        "t step",
+        "r group of 2 false",
         "b says Done.",
     ];
-    assert_eq!(seen(&rows)[..6], open);
-    let thinks = rows.flip(4);
-    assert_eq!((thinks.old, thinks.new), (4..5, 2));
-    assert_eq!(seen(&rows)[4..6], ["t step open", "t thinks Let me see"]);
+    assert_eq!(seen(&rows)[..5], open);
+    rows.flip(3);
+    let thinks = rows.flip(5);
+    assert_eq!((thinks.old, thinks.new), (5..6, 2));
+    assert_eq!(seen(&rows)[5..7], ["t step open", "t thinks Let me see"]);
     rows.flip(1);
     assert_eq!(seen(&rows), folded);
 }
@@ -172,25 +172,26 @@ fn a_turn_that_goes_on_or_has_no_answer_shows_every_step() {
 }
 
 #[test]
-fn a_few_actions_are_listed_and_many_are_one_line() {
+fn one_step_opens_directly_and_two_or_more_share_one_header() {
     let steps = |n: usize| (0..n).map(|n| run(&format!("r{n}"))).collect::<Vec<_>>();
-    assert_eq!(seen(&idle(steps(4))).len(), 4);
+    assert_eq!(seen(&idle(steps(1))), ["r0 step"]);
+    assert_eq!(seen(&idle(steps(2))), ["r0 group of 2 false"]);
     let mut many = idle(steps(6));
     assert_eq!(seen(&many), ["r0 group of 6 false"]);
     many.flip(0);
     assert_eq!(seen(&many).len(), 7);
-    // While it goes on the last two are in sight.
+    // The run stays a single line even while it grows.
     let live = Rows::new(0, steps(6), &head(true));
-    assert_eq!(
-        seen(&live),
-        ["r0 group of 6 false", "r4 step", "r5 step", "– working"]
-    );
+    assert_eq!(seen(&live), ["r0 group of 6 false", "– working"]);
     // A sub-agent and a plan stand by themselves and part the rest.
     let mut parted = steps(3);
     let (about, prompt) = ("Look".to_owned(), String::new());
     parted.push(act("s", Agent { about, prompt }));
     parted.extend(["x", "y", "z"].map(run));
-    assert_eq!(seen(&idle(parted)).len(), 7);
+    assert_eq!(
+        seen(&idle(parted)),
+        ["r0 group of 3 false", "s step", "x group of 3 false"]
+    );
 }
 
 #[test]
@@ -563,4 +564,125 @@ fn explicit_step_inspection_survives_the_final_answer() {
         });
         assert_eq!(rows.get(1).part, Part::Worked { open: clicks == 1 });
     }
+}
+
+#[test]
+fn retry_evidence_requires_a_later_match_of_the_entire_saved_command() {
+    use StepState::{Done, Failed, Runs, Stopped};
+    let read = |commands: &[(&str, StepState)]| {
+        let items = commands
+            .iter()
+            .enumerate()
+            .map(|(n, (s, state))| {
+                let mut step = Step::new(Run {
+                    command: (*s).into(),
+                    about: "check".into(),
+                });
+                step.state = *state;
+                item(&n.to_string(), Body::Step(step))
+            })
+            .collect();
+        let rows = idle(items);
+        let info = rows.activity(rows.get(0));
+        (info.failed, info.target, info.retried)
+    };
+    let failed = ("bun test", Failed);
+    let ok = ("bun test", Done);
+    assert_eq!(read(&[failed, ok]), (1, Some(0), true));
+    assert_eq!(read(&[ok, failed]), (1, Some(1), false));
+    assert_eq!(read(&[failed, ok, failed]), (2, Some(2), false));
+    assert_eq!(read(&[failed, failed, ok]), (2, Some(1), true));
+    assert_eq!(read(&[("ls", Failed), failed, ok]), (2, Some(0), false));
+    for later in [
+        ("bun test", Stopped),
+        ("bun test", Runs),
+        ("bun test cart", Done),
+        ("bun test ", Done),
+    ] {
+        assert_eq!(read(&[failed, later]), (1, Some(0), false));
+    }
+    for raw in ["", "bun test…"] {
+        assert_eq!(read(&[(raw, Failed), (raw, Done)]), (1, Some(0), false));
+    }
+}
+
+#[test]
+fn streaming_text_reuses_five_thousand_actions_and_their_failure_summary() {
+    let mut items: Vec<_> = (0..5_000).map(|i| run(&i.to_string())).collect();
+    let fail = |i: usize| {
+        let mut step = Step::new(Read {
+            path: "lost.rs".into(),
+        });
+        step.state = StepState::Failed;
+        item(&i.to_string(), Body::Step(step))
+    };
+    items[3] = fail(3);
+    let mut rows = Rows::new(12, items, &head(true));
+    let header = rows.get(0);
+    let info = rows.activity(header);
+    assert_eq!((info.count, info.failed, info.target), (5_000, 1, Some(15)));
+    let same = |rows: &Rows| {
+        assert_eq!(rows.get(0), header);
+        assert!(std::sync::Arc::ptr_eq(&info, &rows.activity(header)));
+    };
+    rows.hear(Update {
+        items: vec![(5_012, text("end", "First"))],
+        ..Default::default()
+    });
+    same(&rows);
+    for _ in 0..50 {
+        let change = rows.hear(Update {
+            grown: vec![talk::Grown {
+                place: 5_012,
+                more: " word".into(),
+            }],
+            ..Default::default()
+        });
+        assert_eq!(change.old, 1..2);
+        same(&rows);
+    }
+    rows.hear(Update {
+        items: vec![(32, fail(20))],
+        ..Default::default()
+    });
+    let updated = rows.activity(header);
+    assert_eq!((updated.failed, updated.target), (2, Some(32)));
+    assert!(!std::sync::Arc::ptr_eq(&info, &updated));
+}
+
+#[test]
+fn the_single_open_step_stays_open_when_other_calls_join_it_across_pages() {
+    let mut rows = Rows::new(10, vec![run("ten")], &head(true));
+    rows.flip(0);
+    rows.hear(Update {
+        items: vec![(11, act("todo", Tasks)), (12, run("twelve"))],
+        ..Default::default()
+    });
+    let info = rows.activity(rows.get(0));
+    assert_eq!(info.count, 2);
+    assert_eq!(rows.get(1).part, Part::Step { open: true });
+    rows.inspecting();
+    rows.older(8, vec![user("eight"), run("nine")]);
+    rows.hear(Update {
+        items: vec![(13, over(text("reply", "Here.")))],
+        ..Default::default()
+    });
+    let groups = rows
+        .rows
+        .iter()
+        .filter(|r| matches!(r.part, Part::Group { .. }))
+        .count();
+    assert_eq!(groups, 1);
+    assert_eq!(
+        rows.get(1).part,
+        Part::Group {
+            count: 4,
+            open: true
+        }
+    );
+    assert_eq!(rows.activity(rows.get(1)).count, 3);
+    assert_eq!(rows.get(3).part, Part::Step { open: true });
+    assert_eq!(rows.get(7).part, Part::Worked { open: true });
+    rows.flip(7);
+    assert_eq!(rows.get(1).part, Part::Worked { open: false });
 }

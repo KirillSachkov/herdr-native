@@ -438,6 +438,8 @@ fn a_step_says_how_it_ended_and_what_goes_on(cx: &mut TestAppContext) {
         ..Head::default()
     };
     scene.head(working);
+    assert!(scene.sees("steps: 4 steps"));
+    scene.click("line: make");
     for words in [
         "tail: failed",
         "tail: in the background",
@@ -804,13 +806,15 @@ fn a_plan_is_read_at_once_and_a_thought_when_it_is_unfolded(cx: &mut TestAppCont
     ];
     let mut scene = Scene::new(cx, Path::new("/w/shop"), items);
     let rows = |scene: &Scene| scene.feed.read_with(&scene.cx, |f, _| f.rows().len());
-    // The message, the thought, the command, the plan with its page, the note.
-    assert_eq!(rows(&scene), 6);
+    // The thought and command share one header. A plan always stands alone.
+    assert_eq!(rows(&scene), 5);
+    scene.click("line: 1 command");
+    assert_eq!(rows(&scene), 7);
     assert!(scene.sees("note: Context compacted: 182K → 21K"));
     scene.click("line: Thinking");
-    assert_eq!(rows(&scene), 7);
+    assert_eq!(rows(&scene), 8);
     scene.click("line: Plan");
-    assert_eq!(rows(&scene), 6);
+    assert_eq!(rows(&scene), 7);
 }
 
 #[gpui::test]

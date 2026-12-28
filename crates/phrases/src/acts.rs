@@ -143,7 +143,7 @@ pub fn summary<'a>(items: impl Iterator<Item = &'a Item>) -> String {
             Act::Read { .. } => 2,
             Act::Search { .. } | Act::Web { .. } => 3,
             Act::Agent { .. } => 4,
-            Act::Tasks => continue,
+            Act::Tasks if step.state != StepState::Failed => continue,
             _ => 5,
         }] += 1;
     }
@@ -596,6 +596,11 @@ mod tests {
         let items = [edit(), write, read, web, search, Act::Tasks, edit()].map(step);
         assert_eq!(summary(items.iter()), "3 edits, 1 file read, 2 searches");
         assert_eq!(summary([].iter()), "Thinking");
+        let mut failed = step(Act::Tasks);
+        if let Body::Step(action) = &mut failed.body {
+            action.state = StepState::Failed;
+        }
+        assert_eq!(summary([failed].iter()), "1 action");
     }
 
     #[test]

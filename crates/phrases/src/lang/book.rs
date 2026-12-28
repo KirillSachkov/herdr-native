@@ -1,6 +1,7 @@
 //! English and Russian for the window, command palette and phone.
 //! Shared Russian strings adapted from KirillSachkov/herdr-kit,
 //! herdr/mods/kit/ru.js and src/ru.json at d874e6890b9741366a1e4976d6c5a721bc8be1c9,
+//! with step labels from ru.js at 89fb043aebce6fcac42a947766b7d8710bc76cc5,
 //! MIT (THIRD-PARTY-NOTICES). Each name has a pair of literals, so a call
 //! needs only a language check, with no parsing or lookup in a map.
 
@@ -173,6 +174,14 @@ labels! {
     COLLAPSE: "Collapse", "Свернуть";
     COLUMN: "Column", "Столбец";
     COMMAND: "Command", "Команда";
+    RUN_TESTS: "Run tests", "Запуск тестов";
+    SEARCH_FILES: "Search files", "Поиск по файлам";
+    CHECK_CHANGES: "Check changes", "Проверка изменений";
+    READ_COMMIT_HISTORY: "Read commit history", "История коммитов";
+    BUILD_PROJECT: "Build project", "Сборка проекта";
+    OPEN_FAILED_STEP: "Open failed step", "Открыть шаг с ошибкой";
+    RETRY_PASSED: "Retry passed", "Повтор успешно прошёл";
+    OUTPUT: "Output", "Вывод";
     COMMANDS: "Commands", "Команды";
     COMMAND_PALETTE: "Command palette", "Палитра команд";
     COMMENTS: "Comments", "Комментарии";
@@ -217,6 +226,8 @@ labels! {
     COPY_AS_TEXT: "Copy as text", "Скопировать текстом";
     COPY_BRIEF: "Copy brief", "Скопировать бриф";
     COPY_CODE: "Copy code", "Скопировать код";
+    COPY_COMMAND: "Copy command", "Скопировать команду";
+    COPY_OUTPUT: "Copy output", "Скопировать вывод";
     COPY_FAILED: "Copy failed", "Не удалось скопировать";
     COPY_FILE: "Copy file", "Скопировать файл";
     COPY_FILE_CONTENTS: "Copy file contents", "Скопировать содержимое файла";
@@ -1015,5 +1026,6 @@ counts! {
     ROWS_COUNT: ["{} row", "{} rows"], ["{} строка", "{} строки", "{} строк"];
     SEARCHES_COUNT: ["{} search", "{} searches"], ["{} поиск", "{} поиска", "{} поисков"];
     STEPS_COUNT: ["{} step", "{} steps"], ["{} шаг", "{} шага", "{} шагов"];
+    FAILURES_COUNT: ["{} failure", "{} failures"], ["{} ошибка", "{} ошибки", "{} ошибок"];
     SUBAGENTS_COUNT: ["{} subagent", "{} subagents"], ["{} субагент", "{} субагента", "{} субагентов"];
 }
