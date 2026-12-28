@@ -30,7 +30,7 @@ One app where a person runs many coding agents at once: opens threads, talks to 
 
 ## Stages
 
-Go through them without waiting for approval. Each ends with a commit, a push and an updated `plan.md`.
+Go from stage to stage without asking what comes next; a change is merged by the [settings](../agents/project-settings.md). Each ends with a commit, a push and an updated `plan.md`.
 
 1. **Baseline.** The untouched fork builds and its tests run on this Mac. What Herdr with herdr-kit costs on made-up data is measured by one command in the repository: memory, processor at rest, start, frames while a long chat scrolls. Other apps are read, not raced: the owner dropped the comparison of speed.
 2. **Research.** Read the sources of Orca, T3 Code and bb at a fixed commit, then the other strong apps of today, open and closed; find out which those are now. For each: how it talks to agents, processes and their life, what it keeps on disk and how it recovers, the feed and streaming, threads and worktrees, review of changes, remote and mobile, and what people complain about. Done when `research/` has a page per app with links to lines of code or documents, and `research/features.md` lists every capability found in any of them, with who does it best, whether we take it, and the priority.

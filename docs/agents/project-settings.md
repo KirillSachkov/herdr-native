@@ -4,6 +4,8 @@ The `pipeline` skill holds the order of work. Here is what this project decides.
 
 | Question | Here |
 | --- | --- |
+| Merge | Waits for the owner's «вливай» |
+| After the merge | Nothing: `master` is the working version, [nobody uses a build](#release) |
 | Delivery | Main: a task branch, rebased on fresh `origin/master`, then `git push origin HEAD:master` as a fast-forward. A rebase without conflicts keeps the review and the verification; repeat the checks when it brought code. Push a finished change once: each push cancels the CI of the one before. A commit that touches `.github/workflows` needs the login of `gh`: `git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin HEAD:master` |
 | Workplace | [One builder at a time](#workplace) |
 | Checks | [Below](#checks) |
@@ -17,7 +19,7 @@ The `pipeline` skill holds the order of work. Here is what this project decides.
 
 A build takes 25–60 GB, so there is one `target/`, in the primary checkout, and whoever builds works there on a task branch.
 
-- The checkout has uncommitted files, commits that are not on `origin/master`, or a `cargo` at work → another session holds it. Leave its files, branch and `target/`: two builds in one `target/` also swap the engine under each other's tests. Take a task that needs no build, or tell the owner the checkout is held and wait.
+- The checkout has uncommitted files, commits that are not on `origin/master` and not on a pushed branch of a `waiting` Issue, or a `cargo` at work → another session holds it. Leave its files, branch and `target/`: two builds in one `target/` also swap the engine under each other's tests. Take a task that needs no build, or tell the owner the checkout is held and wait.
 - A change without a build, such as documents, scripts or instructions, goes into a worktree `~/Worktrees/herdr-native/<task>` at any time.
 - The owner wants a second build at once → such a worktree with its own `target/`, when `df -h ~` shows 80 GB free. `git submodule update --init` first: the terminal library is a submodule.
 
@@ -72,7 +74,7 @@ Always full here, besides the common list:
 
 ## Release
 
-There is none: `master` is the working version, and nobody uses a published build. The workflow that signs and publishes one was removed with Herdr's `release.yml`, while [the installer](../native/updates.md) accepts only signed packages. «Выпусти» → deliver, then say this and ask whether to build the release workflow.
+There is none: `master` is the working version, and nobody uses a published build. The workflow that signs and publishes one was removed with Herdr's `release.yml`, while [the installer](../native/updates.md) accepts only signed packages. «Выпусти» → say this and ask whether to build the release workflow.
 
 A copy for the owner to try, which installs nothing: `agent-heavy -- scripts/try-native`, with imports as in [the trial](../native/architecture.md#temporary-mac-trial-with-local-agents). Its agents are the real ones and cost money.
 
