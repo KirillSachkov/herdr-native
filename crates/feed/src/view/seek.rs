@@ -10,6 +10,7 @@ impl Feed {
         if self.sought != phrase {
             self.history.stop_find();
             self.views.invalidate();
+            self.log_focus.0 = None;
             self.sought = phrase;
             cx.notify();
         }
@@ -34,6 +35,7 @@ impl Feed {
             return true;
         };
         let (changes, row) = self.rows.reveal(place, Some(phrase));
+        self.log_focus = (Some(place), self.log_focus.1.wrapping_add(1));
         changes.into_iter().for_each(|change| self.tell(change));
         if let Some(row) = row {
             self.list.scroll_to(ListOffset {

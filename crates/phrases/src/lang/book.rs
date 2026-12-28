@@ -258,6 +258,8 @@ labels! {
     READ_COMMIT_HISTORY: "Read commit history", "История коммитов";
     BUILD_PROJECT: "Build project", "Сборка проекта";
     OUTPUT: "Output", "Вывод";
+    SHOW_FULL_LOG: "Show in full", "Показать целиком";
+    SHOW_LOG_ENDS: "Show start and end", "Показать начало и конец";
     COMMANDS: "Commands", "Команды";
     COMMAND_PALETTE: "Command palette", "Палитра команд";
     COMMENTS: "Comments", "Комментарии";

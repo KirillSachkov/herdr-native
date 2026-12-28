@@ -3,13 +3,32 @@
 // (herdr/mods/kit/talk.js and turn.js, MIT, licenses/herdr-kit-MIT.txt).
 use super::*;
 
+// Neither the single-line label nor the purpose needs a whole shell script.
+const LABEL_BYTES: usize = 1024;
+
+pub(super) fn title(act: &Act, folder: &str) -> (&'static str, String) {
+    if let Act::Run { command, about } = act {
+        let text = if about.is_empty() { command } else { about };
+        if text.len() > LABEL_BYTES {
+            let prefix = &text[..text.floor_char_boundary(LABEL_BYTES)];
+            let mut line = acts::line(prefix, 120);
+            if !line.ends_with('…') {
+                line.push('…');
+            }
+            return ("terminal", line);
+        }
+    }
+    acts::title(act, folder)
+}
+
 /// A saved description always wins. Only familiar, single commands get
 /// a short purpose, with their original first line still alongside.
 pub(super) fn purpose(act: &Act) -> Option<&'static str> {
     let Act::Run { command, about } = act else {
         return None;
     };
-    if (!about.is_empty() && about != command)
+    if command.len() > LABEL_BYTES
+        || (!about.is_empty() && about != command)
         || command.contains([';', '&', '|', '`', '$', '<', '>', '\n', '\r'])
     {
         return None;
@@ -50,7 +69,7 @@ impl Feed {
         let current = self.rows.current_step(row, &info);
         let (title, tip) = match current.map(|i| &i.body) {
             Some(Body::Step(step)) => {
-                let raw = acts::title(&step.act, &self.folder).1;
+                let raw = title(&step.act, &self.folder).1;
                 (purpose(&step.act).unwrap_or(&raw).to_owned(), raw)
             }
             Some(_) => (tr::THINKING.get().into(), info.label.clone()),

@@ -433,8 +433,13 @@ impl TextViewSelectionAdapter {
         self.selection.set_local_selection(active, cx);
     }
 
-    pub(super) fn set_message(&self, message: Option<gpui::SharedString>, cx: &App) {
-        self.selection.set_message(message, cx);
+    pub(super) fn set_copy_source(
+        &self,
+        message: Option<gpui::SharedString>,
+        literal: Option<Rc<crate::text_selection::LiteralPart>>,
+        cx: &App,
+    ) {
+        self.selection.set_copy_source(message, literal, cx);
     }
 
     /// See [`TextSelectionHandle::hold_multi_click`].

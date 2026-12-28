@@ -481,6 +481,8 @@ Codex has 60 seconds to confirm a turn start or manual compaction. A turn notifi
 
 ## Incremental agent steps
 
+Command and output keep independent expansion, scroll and copy controls. Over 4,096 bytes or 160 lines, each starts with an excerpt from both ends. The inner GPUI list addresses 384-byte windows in the original item and prefers whole line boundaries. A long line splits at a UTF-8 boundary. Search opens the containing block. Consecutive literal parts from this same item and version can read the original bytes between selections on copy (vendor B42), including an empty gap inside a long line. Other text keeps normal paragraph separators.
+
 The ACP adapter joins updates by call ID inside the prompt. Structured fields, tool names, display titles and streamed arguments can arrive separately. A step keeps its ID while it gains an action, result, changed lines or pictures. The internal `StepUpdate` event updates a step already in the conversation, including after the first end time. The engine stores returned pictures before passing the event to the conversation. The wire continues to carry ordinary changed items.
 
 After completion the adapter keeps only the action identity, command or path, short title and outcome. Late output can address that step until the next prompt. Permissions ignore completed calls. A filename inferred from text may appear in a title but cannot authorize a write. Automatic edit approval still checks every structured destination and the project boundary.

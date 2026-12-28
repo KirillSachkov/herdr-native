@@ -161,6 +161,9 @@ pub struct Feed {
     large: Option<pictures::Large>,
     /// What is looked for in the conversation.
     sought: Option<Phrase>,
+    /// Only open the log at the chosen result. A repeated search step
+    /// can return to the same item after a manual scroll.
+    log_focus: (Option<usize>, u64),
     /// The agent can go back to a message.
     goes_back: bool,
     branch: bool,
@@ -243,6 +246,7 @@ impl Feed {
             visuals: RefCell::default(),
             large: None,
             sought: None,
+            log_focus: (None, 0),
             goes_back: false,
             branch: false,
             page: None,

@@ -283,6 +283,7 @@ pub struct TextView {
     style: StyleRefinement,
     selectable: bool,
     message: Option<SharedString>,
+    literal_part: Option<Rc<crate::text_selection::LiteralPart>>,
     selection_order: Option<u64>,
     selection_format: SelectionFormat,
     scrollable: bool,
@@ -341,6 +342,7 @@ impl TextView {
             style: StyleRefinement::default(),
             selectable: true,
             message: None,
+            literal_part: None,
             selection_order: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
@@ -375,6 +377,7 @@ impl TextView {
             state: None,
             selectable: true,
             message: None,
+            literal_part: None,
             selection_order: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
@@ -409,6 +412,7 @@ impl TextView {
             state: None,
             selectable: true,
             message: None,
+            literal_part: None,
             selection_order: None,
             selection_format: SelectionFormat::default(),
             scrollable: false,
@@ -487,6 +491,24 @@ impl TextView {
     pub fn message_selection(mut self, id: impl Into<SharedString>) -> Self {
         self.message = Some(id.into());
         self
+    }
+
+    /// herdr-native: select a virtual slice of literal text. Only two
+    /// consecutive selected parts with the same source and version can read
+    /// the intervening bytes. None keeps the usual paragraph separator.
+    pub fn literal_part(
+        mut self,
+        source: gpui::EntityId,
+        version: u64,
+        span: Range<usize>,
+        read: impl Fn(Range<usize>, &App) -> Option<String> + 'static,
+    ) -> Self {
+        self.literal_part = Some(Rc::new(crate::text_selection::LiteralPart {
+            source: (source, version),
+            span,
+            read: Box::new(read),
+        }));
+        self.literal_text().selection_format(SelectionFormat::Source)
     }
 
     /// HERDR: A virtual document knows its order even when some
@@ -1038,7 +1060,8 @@ impl Element for TextView {
                 state.set_motion(motion.clone());
             }
             state.selectable = self.selectable;
-            state.selection_adapter.set_message(self.message.clone(), cx);
+            let literal = self.literal_part.clone().filter(|_| self.message.is_none());
+            state.selection_adapter.set_copy_source(self.message.clone(), literal, cx);
             // HERDR: only track reports while a selection handler is attached.
             state.set_selection_reporting(self.selection_change_handler.is_some());
             state.hover_cursor = self.style.mouse_cursor;

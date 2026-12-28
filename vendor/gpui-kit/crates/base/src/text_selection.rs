@@ -678,8 +678,19 @@ pub enum TextSelectionEvent {
     TouchSelectionChanged,
 }
 
+// herdr-native: a slice of a single literal document (B42). Ask for the
+// bytes between selected views only on copy, never during layout.
+type ReadGap = dyn Fn(Range<usize>, &App) -> Option<String>;
+
+pub(crate) struct LiteralPart {
+    pub(crate) source: (EntityId, u64),
+    pub(crate) span: Range<usize>,
+    pub(crate) read: Box<ReadGap>,
+}
+
 struct CopyItem {
     message: Option<SharedString>,
+    literal: Option<(Rc<LiteralPart>, TextSelectionCoverage)>,
     document_order: u64,
     callback: Option<CopyCallback>,
     fallback: String,
@@ -689,14 +700,33 @@ fn resolve_copy_items(mut items: Vec<CopyItem>, cx: &mut App) -> String {
     items.sort_by_key(|item| item.document_order);
     let mut text = String::new();
     let mut in_message = false;
+    let mut previous: Option<Rc<LiteralPart>> = None;
     for item in items {
         let part = item.callback.map(|callback| callback(cx)).unwrap_or(item.fallback);
         if part.trim().is_empty() {
+            if previous.as_ref().map(|p| p.source) != item.literal.as_ref().map(|(p, _)| p.source) {
+                previous = None;
+            }
             continue;
         }
         if !text.is_empty() {
-            text.push_str(if in_message && item.message.is_some() { "\n\n" } else { "\n" });
+            let gap = previous.as_ref().zip(item.literal.as_ref()).and_then(|(left, (right, coverage))| {
+                if left.source == right.source
+                    && left.span.end <= right.span.start
+                    && matches!(coverage, TextSelectionCoverage::Full | TextSelectionCoverage::FromStart)
+                {
+                    (right.read)(left.span.end..right.span.start, cx)
+                } else {
+                    None
+                }
+            });
+            let separator = if in_message && item.message.is_some() { "\n\n" } else { "\n" };
+            text.push_str(gap.as_deref().unwrap_or(separator));
         }
+        previous = item.literal.and_then(|(part, coverage)| {
+            matches!(coverage, TextSelectionCoverage::Full | TextSelectionCoverage::ToEnd)
+                .then_some(part)
+        });
         in_message = item.message.is_some();
         text.push_str(if in_message { part.trim_matches('\n') } else { &part });
     }
@@ -728,6 +758,7 @@ fn clear_departed_participants(
 struct SelectableTextState {
     // herdr-native: opt-in for paragraphs of a chat message (B33).
     message: RefCell<Option<SharedString>>,
+    literal: RefCell<Option<Rc<LiteralPart>>>,
     fallback_copy_text: String,
     window_selection: RefCell<Option<WeakEntity<WindowSelectionState>>>,
     /// The selected text as the participant last painted it. Painting
@@ -749,6 +780,7 @@ impl SelectableTextState {
     fn new(fallback_copy_text: impl Into<String>) -> Self {
         Self {
             message: RefCell::default(),
+            literal: RefCell::default(),
             fallback_copy_text: fallback_copy_text.into(),
             window_selection: RefCell::new(None),
             projected_copy_text: RefCell::new(None),
@@ -874,6 +906,9 @@ impl SelectableTextState {
     fn copy_item(&self, document_order: u64) -> Option<CopyItem> {
         (self.snapshot.is_some() || self.local_selection).then(|| CopyItem {
             message: self.message.borrow().clone(),
+            literal: self.snapshot.and_then(|selection| {
+                self.literal.borrow().clone().map(|part| (part, selection.coverage()))
+            }),
             document_order,
             callback: self.copy.clone(),
             fallback: self
@@ -1021,8 +1056,15 @@ impl TextSelectionHandle {
         *self.0.read(cx).runs.borrow_mut() = runs.to_vec();
     }
 
-    pub(crate) fn set_message(&self, message: Option<SharedString>, cx: &App) {
-        *self.0.read(cx).message.borrow_mut() = message;
+    pub(crate) fn set_copy_source(
+        &self,
+        message: Option<SharedString>,
+        literal: Option<Rc<LiteralPart>>,
+        cx: &App,
+    ) {
+        let state = self.0.read(cx);
+        *state.message.borrow_mut() = message;
+        *state.literal.borrow_mut() = literal;
     }
 
     pub(crate) fn hold_multi_click(
@@ -3827,6 +3869,53 @@ mod tests {
         cell::{Cell, RefCell},
         rc::Rc,
     };
+
+    #[gpui::test]
+    fn literal_copy_restores_only_gaps_between_parts_of_the_same_source(cx: &mut TestAppContext) {
+        use TextSelectionCoverage::{FromStart, Full, ToEnd};
+        let a = cx.new(|_| ());
+        let b = cx.new(|_| ());
+        let text = "雪ball\n\nunpainted\nlast";
+        let last = text.len() - 4;
+        let part = |id, order, span: Range<usize>, coverage| CopyItem {
+            message: None,
+            document_order: order,
+            callback: None,
+            fallback: text[span.clone()].to_owned(),
+            literal: Some((Rc::new(LiteralPart {
+                source: id,
+                span,
+                read: Box::new(move |span, _| text.get(span).map(str::to_owned)),
+            }), coverage)),
+        };
+        let items = vec![
+            part((a.entity_id(), 1), 2, 3..7, Full),
+            part((a.entity_id(), 1), 1, 0..3, ToEnd),
+            part((a.entity_id(), 1), 3, last..text.len(), FromStart),
+        ];
+        assert_eq!(cx.update(|cx| resolve_copy_items(items, cx)), text);
+        for other in [(b.entity_id(), 1), (a.entity_id(), 2)] {
+            let items = vec![
+                part((a.entity_id(), 1), 1, 0..3, ToEnd),
+                part(other, 2, last..text.len(), FromStart),
+            ];
+            assert_eq!(cx.update(|cx| resolve_copy_items(items, cx)), "雪\nlast");
+        }
+        let ordinary = |document_order| CopyItem {
+            message: Some("shop".into()),
+            document_order,
+            literal: None,
+            callback: None,
+            fallback: "words".into(),
+        };
+        let items = vec![
+            part((a.entity_id(), 1), 1, 0..3, ToEnd),
+            ordinary(2),
+            ordinary(3),
+            part((a.entity_id(), 1), 4, last..text.len(), FromStart),
+        ];
+        assert_eq!(cx.update(|cx| resolve_copy_items(items, cx)), "雪\nwords\n\nwords\nlast");
+    }
 
     struct FakeParticipant {
         selection: TextSelectionHandle,

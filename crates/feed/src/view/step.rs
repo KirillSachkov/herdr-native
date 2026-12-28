@@ -2,10 +2,10 @@
 
 use super::bits::*;
 use super::*;
+mod log;
 mod run;
 
-/// Lines from each end of plain tool details. The command and its
-/// output use independent scrolling panes and are never abbreviated.
+/// Lines from each end of plain tool details.
 const ENDS: usize = 30;
 /// Lines of a change that are shown.
 const LINES: usize = 60;
@@ -105,7 +105,7 @@ impl Feed {
         if let Act::Agent { .. } = step.act {
             return self.kid(index, item, step, look, cx);
         }
-        let (mark, mut words) = acts::title(&step.act, &self.folder);
+        let (mark, mut words) = run::title(&step.act, &self.folder);
         if step.edits.len() > 1 && !matches!(step.act, Act::Run { .. }) {
             words = format!("{}: {}", tr::EDITED_FILES.get(), step.edits.len());
         }
@@ -127,9 +127,9 @@ impl Feed {
             _ => None,
         };
         // The last that is heard of it while it goes on.
-        let last = step.out.lines().rev().find(|l| !l.trim().is_empty());
-        let last = last.filter(|_| step.state == StepState::Runs);
-        let news = last.map(|line| acts::line(line, 120));
+        let news = (step.state == StepState::Runs)
+            .then(|| log::news(&step.out))
+            .flatten();
         // There is nothing to unfold in what was only read.
         let reads = match &step.act {
             Act::Read { path } if step.pictures.is_empty() && step.state != StepState::Failed => {
@@ -199,11 +199,7 @@ impl Feed {
             let parts = self.kid_detail(index, item, step, task == Some(true), look, cx);
             return under().child(frame(look).child(parts)).into_any_element();
         }
-        let command = match &step.act {
-            Act::Run { command, about } => Some(if command.is_empty() { about } else { command })
-                .filter(|text| !text.is_empty()),
-            _ => None,
-        };
+        let command = log::command(step);
         let asked = match &step.act {
             Act::Other { input, .. } if !input.is_empty() => Some(input),
             Act::Picture { prompt } if !prompt.is_empty() => Some(prompt),
@@ -261,7 +257,7 @@ impl Feed {
             .when(page.is_some(), |d| {
                 d.debug_selector(|| "plan-detail".into())
             })
-            .children(command.map(|cmd| self.log_pane(item, true, cmd, look, window, cx)))
+            .children(command.map(|_| self.log_pane(index, item, true, look, window, cx)))
             .children(asked.map(|text| {
                 let shown = if self.sought.as_ref().is_some_and(|p| p.is_in(text)) {
                     text.clone()
@@ -284,7 +280,7 @@ impl Feed {
                     .map(|e| change(e, &self.folder, look, LINES)),
             )
             .when(output, |d| {
-                d.child(self.log_pane(item, false, &step.out, look, window, cx))
+                d.child(self.log_pane(index, item, false, look, window, cx))
             })
             .children(words.map(|w| {
                 div()
@@ -297,65 +293,6 @@ impl Feed {
             .child(frame)
             .when(!step.pictures.is_empty(), |d| d.child(self.made(item, cx)))
             .into_any_element()
-    }
-
-    fn log_pane(
-        &self,
-        item: &Item,
-        command: bool,
-        value: &str,
-        look: Look,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let (key, heading, tip, color) = if command {
-            ("command", tr::COMMAND, tr::COPY_COMMAND, look.text)
-        } else {
-            ("output", tr::OUTPUT, tr::COPY_OUTPUT, look.muted)
-        };
-        let state =
-            window.use_keyed_state(named(&item.id, key), cx, |_, _| gpui::ScrollHandle::new());
-        let scroll = state.read(cx).clone();
-        let max = (self.size.height / 3.).clamp(px(100.), px(240.));
-        let value: SharedString = value.to_owned().into();
-        let body = code(color)
-            .flex_none()
-            .pr(px(10.))
-            .debug_selector(|| format!("step-{key}"))
-            .child(self.marked(value.clone(), look));
-        let copy = self.copy_button(
-            format!("{key}-{}", item.id).into(),
-            tip.get(),
-            look,
-            cx,
-            move |_| value.to_string(),
-        );
-        let heading = small(look)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(heading.get())
-            .child(copy);
-        let pane = div()
-            .id(named(&item.id, &format!("log-{key}")))
-            .debug_selector(|| format!("log-{key}"))
-            .w_full()
-            .max_h(max)
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .child(body);
-        let bar = gpui_base::Scrollbar::vertical(&scroll);
-        let wrapper = div()
-            .relative()
-            .w_full()
-            .on_scroll(move |_, _, cx| {
-                if scroll.max_offset().y > px(0.) {
-                    cx.stop_propagation();
-                }
-            })
-            .child(pane)
-            .child(div().absolute().inset_0().child(bar));
-        div().w_full().min_w_0().child(heading).child(wrapper)
     }
 }
 

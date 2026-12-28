@@ -1,6 +1,9 @@
 //! Steps and late updates under a pointer in the same window.
 use super::*;
 
+#[path = "actions/logs.rs"]
+mod logs;
+
 fn working(cx: &mut TestAppContext, items: Vec<Item>) -> Scene {
     let mut scene = Scene::new(cx, Path::new("/w/shop"), items);
     scene.head(Head {
