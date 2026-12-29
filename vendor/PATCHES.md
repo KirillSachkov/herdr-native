@@ -18,7 +18,7 @@ To upgrade a crate later, import the new pristine tarball and replay only the `f
 
 | Crate | Path | Base Version | Patches | Notes |
 | --- | --- | --- | ---: | --- |
-| `gpui-pre` | `vendor/gpui-pre` | `0.3.14` | 24 | Updated `0.3.8 -> 0.3.14` (G11 keeps `DummyKeyboardMapper` loading for Windows bindings; G12 carries `Window::refresh_view_in_prepaint`; G13 dismisses hover tooltips on mouse press, G14 scales native windows, G16 sets image scale, G17 replays fading paint) |
+| `gpui-pre` | `vendor/gpui-pre` | `0.3.14` | 27 | Updated `0.3.8 -> 0.3.14` (G11 keeps `DummyKeyboardMapper` loading for Windows bindings; G12 carries `Window::refresh_view_in_prepaint`; G13 dismisses hover tooltips on mouse press, G14 scales native windows, G16 sets image scale, G17 replays fading paint) |
 | `gpui-pre-wgpu` | `vendor/gpui-pre-wgpu` | `0.3.14` | 5 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-linux` | `vendor/gpui-pre-linux` | `0.3.14` | 9 | Updated `0.3.8 -> 0.3.14` |
 | `gpui-pre-apple` | `vendor/gpui-pre-apple` | `0.3.14` | 6 | Updated `0.3.8 -> 0.3.14` (A1 narrowed; A3 moved from `gpui-pre-macos`; A4 backports zed `#67486` `CADisplayLink`; A5 adds the activity check for M11) |
@@ -66,6 +66,7 @@ Pristine import commit: `chore(vendor): import gpui-pre 0.3.14`
 | G25 | `fix(vendor): удерживать строки длинного выделения за краями окна` | `src/elements/list.rs` accepts an optional paint range and lays out preceding rows above the visible anchor. | Without off-screen participants a drag across a virtual page loses the start or skips the middle. | Local | `feed/tests/window/margin.rs` `admitting_hidden_rows_for_selection_keeps_the_visible_row_under_the_pointer` | GPUI can keep a contiguous range in document order during a drag. |
 | G26 | `fix(vendor): обновлять координаты окна и полей для AT-SPI` | Window updates bounds on adapter activation, moves and resizes. | A late AT-SPI client saw an unknown frame and stale screen positions. | Local | `scripts/test-native-phone-theme --accessibility` attaches before and after a move. | Initial attachment and a reconnect both report live coordinates. |
 | G27 | `test(vendor): передавать дерево тестового окна системному адаптеру Windows` | `platform/test/window.rs` connects the test renderer’s callbacks and updates to a real adapter in Windows test builds. | A service session cannot show a GPUI window. Its own hidden HWND can still serve UI Automation. | Local | `crates/desk/tests/system_access.rs` on a non-interactive Windows runner | The test platform can drive an OS accessibility adapter using the same callbacks. |
+| G28 | `fix(vendor): переносить координаты вложенных строк GPUI при повторной отрисовке` | `src/window.rs`, `view.rs` and `text_system/line_layout.rs` move the cached ranges of nested views when replaying an ancestor. A failed prepaint attempt drops just the affected view caches. | A changed sidebar can shift the feed within the frame’s arrays. Replaying a child from its old position then loses clicks or reads outside a layout slice. | Local | `crates/feed/tests/window/retained.rs` covers both drawing phases, separate deferred content, retry, focus and font changes. | Upstream preserves nested ranges through replay and a cancelled attempt. |
 
 ---
 

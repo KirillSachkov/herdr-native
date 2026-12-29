@@ -40,17 +40,20 @@ fn text(id: &str, text: &str) -> Item {
     item(id, Body::Text { text: text.into() })
 }
 
+fn test_look() -> Look {
+    if std::env::var_os("HERDR_TEST_DARK").is_some() {
+        Look::dark()
+    } else {
+        Look::light()
+    }
+}
+
 impl Scene {
     fn new(cx: &mut TestAppContext, folder: &Path, items: Vec<Item>) -> Self {
         cx.update(|cx| {
             gpui_base::init(cx);
             feed::keys(cx);
-            let look = if std::env::var_os("HERDR_TEST_DARK").is_some() {
-                Look::dark()
-            } else {
-                Look::light()
-            };
-            look.install(cx);
+            test_look().install(cx);
         });
         let folder = folder.to_str().unwrap().to_owned();
         let head = Head::default();
@@ -2009,6 +2012,8 @@ mod margin;
 mod math;
 #[path = "window/references.rs"]
 mod references;
+#[path = "window/retained.rs"]
+mod retained;
 #[path = "window/unread.rs"]
 mod unread;
 
