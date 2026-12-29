@@ -55,10 +55,15 @@
         const button = choosing ? document.querySelector("dialog[open] #themes .auto")?.closest("button")
             : document.querySelector("#settings");
         const visible = choosing ? reachable(button) : targets.every(selector => reachable(document.querySelector(selector)));
-        let tap = null;
-        if (standalone && !wide && !offline && !seen.has("auto") && visible &&
+        // A shorter web view must start below the actual status bar. XCTest
+        // checks its native frame before using these viewport-relative points.
+        const viewport = standalone && innerHeight > innerWidth && bottom > 0 &&
             visualViewport.scale === 1 && !visualViewport.offsetTop && !visualViewport.offsetLeft &&
-            innerWidth === screen.width && innerHeight === screen.height) {
+            innerWidth === screen.width && ((top > 0 && innerHeight === screen.height) ||
+                (top === 0 && innerHeight < screen.height))
+            ? { width: innerWidth, height: innerHeight, screenHeight: screen.height } : null;
+        let tap = null;
+        if (viewport && !offline && !seen.has("auto") && visible) {
             const r = button.getBoundingClientRect();
             tap = { name: choosing ? "auto" : "settings", x: r.left + r.width / 2, y: r.top + r.height / 2,
                 width: innerWidth, height: innerHeight };
@@ -84,7 +89,7 @@
             }
         }
         const gallery = standalone && wide && checkGallery();
-        return { insets, padded: padded(document.body), wide, visible, noSpinner, gallery, tap };
+        return { insets, padded: padded(document.body), wide, visible, noSpinner, gallery, viewport, tap };
     }
     let installed = false, failures = 0;
     navigator.serviceWorker.ready.then(() => { installed = true; });

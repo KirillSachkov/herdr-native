@@ -7,7 +7,8 @@ const probe = readFileSync(new URL("./ios-probe.js", import.meta.url), "utf8");
 
 // The observer sees WebKit's measurements. Only the simulator can test the actual layout.
 async function observe({ wide = true, scale = 1, left = 62, right = 62, closeX = 768,
-    animated = false, covered = false, replies = [], marker = null } = {}) {
+    animated = false, covered = false, replies = [], marker = null, top = 62,
+    innerWidth, innerHeight, offsetTop = 0 } = {}) {
     const reports = [], reloads = [];
     const insets = { paddingTop: "0px", paddingRight: "62px", paddingBottom: "21px", paddingLeft: "62px" };
     const rect = (left, top, width = 44, height = 44) =>
@@ -16,7 +17,7 @@ async function observe({ wide = true, scale = 1, left = 62, right = 62, closeX =
     const settings = target(rect(wide ? 740 : 330, 72)), close = target(rect(closeX, 8));
     const auto = target(rect(32, 660, 338)), login = target(rect(32, 240, 338));
     const screen = wide ? { width: 874, height: 402 } : { width: 402, height: 874 };
-    if (!wide) Object.assign(insets, { paddingTop: "62px", paddingRight: "10px", paddingLeft: "10px" });
+    if (!wide) Object.assign(insets, { paddingTop: top + "px", paddingRight: "10px", paddingLeft: "10px" });
     let tile, next, click;
     const grid = { append(node) { tile = node; } };
     const gallery = { open: false, showModal() { this.open = true; }, close() { this.open = false; } };
@@ -40,8 +41,8 @@ async function observe({ wide = true, scale = 1, left = 62, right = 62, closeX =
         getAnimations: () => animated && gallery.open ? [{}] : [],
     };
     await runInNewContext(probe, {
-        document, screen, innerWidth: screen.width, innerHeight: screen.height,
-        visualViewport: { scale, offsetTop: 0, offsetLeft: 0 },
+        document, screen, innerWidth: innerWidth ?? screen.width, innerHeight: innerHeight ?? screen.height,
+        visualViewport: { scale, offsetTop, offsetLeft: 0 },
         navigator: { standalone: true, serviceWorker: { ready: Promise.resolve(), controller: {} } },
         sessionStorage: { getItem: () => marker, setItem: (_, value) => marker = value },
         location: { reload: () => reloads.push(marker) }, AbortSignal,
@@ -104,6 +105,19 @@ test("standalone taps use measured targets at 1x and require trusted clicks even
     assert.equal(page.state.clicked, true);
     assert.equal(page.state.tap, null);
     assert.equal((await observe({ wide: false, scale: 2 })).state.tap, null);
+});
+
+test("portrait targets use viewport coordinates and retain screen height for the native check", async () => {
+    const belowBar = { wide: false, top: 0, innerHeight: 812 };
+    const page = await observe(belowBar);
+    assert.deepEqual(page.state.tap, { name: "settings", x: 352, y: 94, width: 402, height: 812 });
+    assert.deepEqual(page.state.viewport, { width: 402, height: 812, screenHeight: 874 });
+    await page.tap(true);
+    assert.deepEqual(page.state.tap, { name: "auto", x: 201, y: 682, width: 402, height: 812 });
+    for (const change of [{ top: 62 }, { innerHeight: 874 }, { innerHeight: 875 }, { innerWidth: 401 },
+        { offsetTop: 1 }, { scale: 2 }]) {
+        assert.equal((await observe({ ...belowBar, ...change })).state.tap, null);
+    }
 });
 
 test("a dropped result can be retried and only the next page acknowledges a reload", async () => {

@@ -5,7 +5,7 @@ import XCTest
 final class Phone: XCTestCase {
     private struct Target: Decodable {
         let name: String
-        let x, y, width, height: CGFloat
+        let x, y, width, height, screenHeight: CGFloat
     }
 
     private struct Status: Decodable {
@@ -54,6 +54,32 @@ final class Phone: XCTestCase {
         XCTAssertTrue(element.waitForExistence(timeout: 12))
         XCTAssertTrue(element.isHittable)
         element.tap()
+    }
+
+    @MainActor
+    private func tap(_ target: Target, in app: XCUIApplication, screen: CGRect) {
+        let web = app.webViews.firstMatch
+        guard app.wait(for: .runningForeground, timeout: 5),
+              web.waitForExistence(timeout: 5), web.isHittable else {
+            return XCTFail("No foreground web view for \(target.name)")
+        }
+        let frame = web.frame
+        let point = CGPoint(x: target.x, y: target.y)
+        // A standalone site either fills the screen or starts below the
+        // system status bar. Never infer a safe origin from CSS alone.
+        guard screen == CGRect(x: 0, y: 0, width: target.width, height: target.screenHeight),
+              frame == CGRect(x: 0, y: screen.height - target.height, width: target.width, height: target.height),
+              screen.contains(frame),
+              CGRect(origin: .zero, size: frame.size).contains(point) else {
+            return XCTFail("Unexpected web frame \(frame), screen \(screen), target \(target)")
+        }
+        if frame.minY > 0 {
+            let bar = app.statusBars.firstMatch
+            guard bar.exists, !bar.frame.isEmpty, screen.contains(bar.frame), bar.frame.maxY <= frame.minY else {
+                return XCTFail("Cannot verify the status bar above \(frame)")
+            }
+        }
+        web.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y)).tap()
     }
 
     @MainActor
@@ -107,7 +133,7 @@ final class Phone: XCTestCase {
         device.orientation = .portrait
         reduceMotion()
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        safari.activate()
+        safari.open(try XCTUnwrap(URL(string: endpoint)))
         try await waitFor("safari")
         tap(safari.webViews.buttons["Settings"].firstMatch)
         tap(safari.webViews.buttons["System theme"].firstMatch)
@@ -133,24 +159,24 @@ final class Phone: XCTestCase {
         }
         try shareAction("Add", in: safari, springboard: springboard, scroll: false)
         let icon = springboard.icons["Herdr Kit"].firstMatch
-        if !icon.waitForExistence(timeout: 6) { device.press(.home) }
+        if !icon.waitForExistence(timeout: 6) || !icon.isHittable {
+            if safari.state == .runningForeground { device.press(.home) }
+        }
+        XCTAssertTrue(springboard.wait(for: .runningForeground, timeout: 5))
         for _ in 0..<2 {
             if icon.waitForExistence(timeout: 3), icon.isHittable { break }
             springboard.swipeLeft()
         }
-        // Capture the screen frame while the launcher is still in front. The
-        // standalone site supplies its own hit-tested positions in portrait.
+        // Once the icon opens, only the foreground web app can receive taps.
         let frame = springboard.frame
-        let origin = springboard.coordinate(withNormalizedOffset: .zero)
         tap(icon)
+        let installed = XCUIApplication(bundleIdentifier: "com.apple.webapp")
         try await waitFor("portrait")
         for name in ["settings", "auto"] {
             let measured = try await waitFor(name)
             let target = try XCTUnwrap(measured)
             XCTAssertEqual(device.orientation, .portrait)
-            XCTAssertEqual(frame, CGRect(x: 0, y: 0, width: target.width, height: target.height))
-            XCTAssertTrue(frame.contains(CGPoint(x: target.x, y: target.y)))
-            origin.withOffset(CGVector(dx: target.x, dy: target.y)).tap()
+            tap(target, in: installed, screen: frame)
         }
         try await waitFor("app-dark")
         try await waitFor("app-light")

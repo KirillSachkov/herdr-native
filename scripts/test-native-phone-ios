@@ -2,7 +2,7 @@
 """Exercise Safari and an installed web app on a disposable GitHub-hosted simulator."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import json
 import os
 from pathlib import Path
@@ -11,6 +11,7 @@ import signal
 import subprocess as sp
 import sys
 import tempfile
+import time
 import uuid
 
 sys.dont_write_bytecode = True
@@ -19,11 +20,36 @@ from phone.pwa import preview
 
 
 def sim(*args, timeout=30):
-    return sp.check_output(["xcrun", "simctl", *args], text=True, timeout=timeout).strip()
+    try:
+        return sp.check_output(["xcrun", "simctl", *args], text=True, timeout=timeout).strip()
+    except sp.SubprocessError as error:
+        print(f"iOS: simctl {args[0]} failed: {error}", flush=True)
+        if args[0] == "bootstatus" and error.output:
+            print("Last boot status:", error.output[-1000:], flush=True)
+        raise
+
+
+def device_list():
+    return json.loads(sim("list", "devices", "-j"))["devices"]
+
+
+def recover_creation(name, runtime, device, existing):
+    # A timeout may happen after CoreSimulator has allocated the device.
+    candidates = [(system, row) for system, group in device_list().items()
+                  for row in group if row["name"] == name]
+    if len(candidates) == 1:
+        system, row = candidates[0]
+        created = str(uuid.UUID(row["udid"])).upper()
+        if system == runtime and row.get("deviceTypeIdentifier") == device and created not in existing:
+            print("iOS: deleting the device found after failed creation", created, flush=True)
+            sim("delete", created, timeout=45)
+            return
+    print("iOS: no unique new device for", name, "– skipped deletion", flush=True)
 
 
 @contextmanager
 def simulator():
+    print("iOS: looking for an installed simulator runtime", flush=True)
     installed = json.loads(sim("list", "runtimes", "-j"))["runtimes"]
     devices = {f"com.apple.CoreSimulator.SimDeviceType.iPhone-{model}-Pro" for model in (16, 17)}
     choices = [(tuple(map(int, row["version"].split("."))), row["identifier"], device["identifier"])
@@ -33,30 +59,68 @@ def simulator():
         raise RuntimeError("No compatible iPhone Pro simulator runtime on this runner")
     # Use an installed runtime only. Never alter the runner's default devices.
     _, runtime, device = max(choices)
+    existing = {row["udid"].upper() for group in device_list().values() for row in group}
+    name = "Herdr test " + uuid.uuid4().hex
     print("Creating a disposable", device, "on", runtime, flush=True)
-    udid = str(uuid.UUID(sim("create", "Herdr test " + uuid.uuid4().hex[:8], device, runtime))).upper()
     try:
-        sim("bootstatus", udid, "-b", timeout=175)
+        udid = str(uuid.UUID(sim("create", name, device, runtime))).upper()
+    except BaseException:
+        try:
+            recover_creation(name, runtime, device, existing)
+        except Exception as error:
+            print("iOS: cleanup after failed creation:", error, flush=True)
+        raise
+    if udid in existing:
+        raise RuntimeError("The new device has a pre-existing identifier")
+    try:
         yield udid
     finally:
-        try:
-            sim("shutdown", udid, timeout=45)
-        finally:
-            sim("delete", udid, timeout=45)
+        primary = sys.exc_info()[1]
+        failed = None
+        for action in ("shutdown", "delete"):
+            print("iOS:", action, udid, flush=True)
+            try:
+                sim(action, udid, timeout=45)
+            except Exception as error:
+                failed = error
+        if failed and primary is None:
+            raise failed
 
 
-def exercise(udid, origin, tmp, checks):
+def exercise(udid, origin, tmp, checks, deadline):
     project = Path(__file__).resolve().parent / "phone/ios"
     shutil.copytree(project, tmp)
     (tmp / "Endpoint.swift").write_text(f'let endpoint = "{origin}"\n')
-    sim("ui", udid, "appearance", "light")
-    sim("openurl", udid, origin)
+
+    def xcode(action):
+        remaining = max(0, deadline - time.monotonic())
+        print(f"iOS: {action} ({remaining:.0f}s remaining)", flush=True)
+        command = ["xcodebuild", action, "-project", "Phone.xcodeproj", "-scheme", "Phone",
+                   "-destination", f"platform=iOS Simulator,id={udid}", "-derivedDataPath", "DerivedData",
+                   "-parallel-testing-enabled", "NO", "-maximum-concurrent-test-simulator-destinations", "1",
+                   "-disableAutomaticPackageResolution", "-skipPackageUpdates"]
+        build = sp.Popen(command, cwd=tmp, start_new_session=True)
+        try:
+            result = build.wait(timeout=min(remaining, 150) if action == "build-for-testing" else remaining)
+        except BaseException:
+            print(f"iOS: interrupted {action}, stopping process group {build.pid}", flush=True)
+            # A timed-out driver can leave compiler or test processes behind.
+            with suppress(ProcessLookupError):
+                os.killpg(build.pid, signal.SIGKILL)
+            with suppress(sp.TimeoutExpired):
+                build.wait(timeout=5)
+            raise
+        if result:
+            raise sp.CalledProcessError(result, command)
+
     try:
-        sp.run(["xcodebuild", "test", "-quiet", "-project", "Phone.xcodeproj", "-scheme", "Phone",
-                "-destination", f"platform=iOS Simulator,id={udid}", "-derivedDataPath", "DerivedData",
-                "-parallel-testing-enabled", "NO", "-maximum-concurrent-test-simulator-destinations", "1",
-                "-disableAutomaticPackageResolution", "-skipPackageUpdates"],
-               check=True, timeout=360, cwd=tmp)
+        # Compile before boot so the new simulator has the runner to itself.
+        xcode("build-for-testing")
+        print("iOS: waiting for the new simulator to boot", flush=True)
+        sim("bootstatus", udid, "-b", timeout=270)
+        print("iOS: setting initial appearance", flush=True)
+        sim("ui", udid, "appearance", "light")
+        xcode("test-without-building")
         if checks.failure:
             raise RuntimeError(checks.failure)
         missing = {"safari", "clicked", "dark", "light", "portrait", "app-clicked",
@@ -68,14 +132,17 @@ def exercise(udid, origin, tmp, checks):
 
 
 def main():
+    # Leave room in the 14-minute CI step for npm ci and device cleanup.
+    deadline = time.monotonic() + 640
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--self-test", action="store_true", help="check the observer offline, without a simulator")
     mode.add_argument("--companion", type=Path, help="read-only herdr-kit/mobile with npm ci")
     args = parser.parse_args()
     phone = Path(__file__).resolve().parent / "phone"
-    sp.run([sys.executable, "-B", phone / "ios_test.py"], check=True)
-    sp.run(["node", "--test", phone / "ios-probe.test.mjs"], check=True)
+    for suite in ("ios_test.py", "ios_runner_test.py"):
+        sp.run([sys.executable, "-B", phone / suite], check=True, timeout=15)
+    sp.run(["node", "--test", phone / "ios-probe.test.mjs"], check=True, timeout=15)
     if args.self_test:
         return
     if (sys.platform != "darwin" or os.getenv("GITHUB_ACTIONS") != "true" or
@@ -88,9 +155,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="hn-ios.", dir="/tmp") as name, \
             preview(args.companion.resolve(strict=True), os.environ["HERDR_PHONE_ENGINE"]) as native, \
             simulator() as udid:
-        checks = Checkpoints(lambda mode: sim("ui", udid, "appearance", mode))
+        checks = Checkpoints(lambda mode: sim("ui", udid, "appearance", mode, timeout=2))
         with observe(native, checks) as origin:
-            exercise(udid, origin, Path(name) / "Phone", checks)
+            exercise(udid, origin, Path(name) / "Phone", checks, deadline)
 
 
 if __name__ == "__main__":
