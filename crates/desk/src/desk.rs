@@ -170,6 +170,9 @@ pub struct Kept {
     pub choices: BTreeMap<String, Settings>,
     /// By the chat, the last changed at the end. Of a new thread: under no name.
     pub drafts: Vec<(String, Draft)>,
+    /// Only fields with text or attachments need an identity across restarts.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) draft_owners: BTreeMap<String, crate::shell::popout::DraftOwner>,
     /// Ordered sends for a thread that may never reach the journal.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) first_drafts: BTreeMap<String, crate::model::first::FirstDrafts>,
@@ -407,6 +410,9 @@ impl Desk {
     }
 
     pub fn rows_came(&mut self, mut rows: Vec<Row>, gone: &[String]) {
+        for row in &rows {
+            self.kept.check_draft_owner(row);
+        }
         // One left behind by a window that ended is nobody's.
         rows.retain(|r| !self.is_needless(r) || self.row(&r.chat).is_some());
         let snapshot = std::mem::take(&mut self.anew);
@@ -561,6 +567,7 @@ impl Desk {
     }
 
     pub fn born(&mut self, row: Row) {
+        self.kept.check_draft_owner(&row);
         let old = self.index.position(&row.chat);
         self.born.push(row.chat.clone());
         self.place(row, old);
@@ -578,6 +585,7 @@ impl Desk {
     /// missing row in a future snapshot as an unacknowledged creation.
     pub(crate) fn received_copy(&mut self, row: Row) {
         debug_assert!(self.row(&row.chat).is_none());
+        self.kept.check_draft_owner(&row);
         self.place(row, None);
     }
 
@@ -834,11 +842,15 @@ impl Desk {
     pub fn closed(&mut self, chat: &str) {
         self.kept.close_first_returns(chat);
         let row = self.row(chat);
-        if row.is_some_and(|r| r.copy) {
-            // Nothing is left of it, its draft neither.
-            self.kept.drafts.retain(|d| d.0 != chat);
-            self.kept.chips.remove(chat);
-            self.kept.recovered.remove(chat);
+        if let Some(row) = row.filter(|r| r.copy || r.temporary) {
+            let owner = crate::shell::popout::DraftOwner::new(row, self.kept.next.get(chat));
+            let copy = row.copy;
+            if self.draft_for(chat).is_some() {
+                self.kept.draft_owners.insert(chat.into(), owner);
+            }
+            if copy {
+                self.kept.recovered.remove(chat);
+            }
         } else if row.is_some_and(|r| {
             // A parent is removed immediately. Its closed children arrive
             // later and come back with it on a single undo.
@@ -893,17 +905,22 @@ impl Desk {
         let chat = row.chat.clone();
         if agent == row.agent {
             self.kept.next.remove(&chat);
-            return;
+        } else {
+            let mut settings = row
+                .others
+                .get(&agent)
+                .or_else(|| self.kept.choices.get(&agent))
+                .cloned()
+                .unwrap_or_default();
+            settings.access = Some(row.settings.allows());
+            settings.usual = None;
+            self.kept
+                .next
+                .insert(chat.clone(), NextAgent { agent, settings });
         }
-        let mut settings = row
-            .others
-            .get(&agent)
-            .or_else(|| self.kept.choices.get(&agent))
-            .cloned()
-            .unwrap_or_default();
-        settings.access = Some(row.settings.allows());
-        settings.usual = None;
-        self.kept.next.insert(chat, NextAgent { agent, settings });
+        if self.draft_for(&chat).is_some() {
+            self.record_recipient(&chat);
+        }
     }
 
     /// The agent of the page: the thread's own, or the one chosen for a new one.
@@ -1175,11 +1192,24 @@ impl Desk {
         self.kept.drafts.iter().find(|d| d.0 == chat).map(|d| &d.1)
     }
 
+    fn record_recipient(&mut self, chat: &str) {
+        if let Some(row) = self
+            .row(chat)
+            .filter(|_| !self.provisional(chat) && !snapshot::is_view(chat))
+        {
+            let owner = crate::shell::popout::DraftOwner::new(row, self.kept.next.get(chat));
+            self.kept.draft_owners.insert(chat.into(), owner);
+        }
+    }
+
     pub fn keep_draft(&mut self, draft: Draft) {
         if self.page.terminal().is_some() {
             return;
         }
         let of = self.page.chat().unwrap_or("").to_owned();
+        if !draft.is_empty() {
+            self.record_recipient(&of);
+        }
         let drafts = &mut self.kept.drafts;
         drafts.retain(|d| d.0 != of);
         if !draft.is_empty() {
@@ -1187,6 +1217,9 @@ impl Desk {
         }
         let old = drafts.len().saturating_sub(DRAFTS);
         drafts.drain(..old);
+        self.kept
+            .draft_owners
+            .retain(|chat, _| drafts.iter().any(|(id, _)| id == chat));
         self.kept
             .first_for
             .retain(|chat, _| drafts.iter().any(|(id, _)| id == chat));
@@ -1204,6 +1237,7 @@ impl Desk {
     /// the screen.
     pub fn put_back(&mut self, chat: Option<&String>, draft: Draft) {
         let of = chat.cloned().unwrap_or_default();
+        self.record_recipient(&of);
         let drafts = &mut self.kept.drafts;
         let at = drafts.iter().position(|d| d.0 == of);
         let later = at.map(|at| drafts.remove(at).1).unwrap_or_default();

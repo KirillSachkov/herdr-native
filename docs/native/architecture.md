@@ -203,9 +203,15 @@ The optional `Head.queue_paused` distinguishes a stopped queue from one waiting 
 
 ### File drafts in separate windows
 
-Each thread window reads the profile to validate its repository group. The main window alone saves `window.json`. Its existing file drafts keep their format in `edits/`. A separate window stores its own edit there in an envelope with the thread ID and creation time. A digest of that pair and the full path names the file. The editor checks the owner and filename on recovery. Opening the same document in both windows keeps each text and its original disk version.
+Each thread window reads the profile to validate its repository group. The main window alone saves `window.json`. Its existing file drafts keep their format in `edits/`. A separate window stores its own edit there in an envelope with the thread ID, working folder and first opening time. The engine records the first opening time in the optional `original` field on reopen and when presenting an older terminal. The later `opened` time still distinguishes successive visits for ordering and alerts. A digest of the owner and full path names the file. The previous names, without the folder, require a matching project on recovery. The editor checks the owner and filename on recovery. Opening the same document in both windows keeps each text and its original disk version.
 
 Closing an editor flushes pending drafts. Completion of a background save can retire only the submitted version. The restore and rewind dialogs check edits in open and closed windows. A conflict names the thread and path. Reopen that thread in its own window to save or discard the text.
+
+When the original thread is missing, Files offers Restore on the same local path in a clean main editor. The action saves a private copy and rechecks the owner, path and revisions before making it the main draft. The source survives a failed write. A successful transfer retains the original disk version, so a change made outside the editor still requires a choice on save.
+
+The window associates each saved message with its thread ID, working folder and first opening time. Another thread reusing that ID cannot inherit it. In older profiles, a selected session or a matching file envelope can identify a separate window. An unidentified separate draft stays in the profile. Original main drafts without identity evidence still use their legacy ID until first matched.
+
+For a copy before its first send, Close Window keeps the thread. Close Thread can remove it. Route that request through the main client so a disappearing window can still receive a reply. Only a successful reply clears the matching field in the requesting window. A disappearing row alone can mean that another client closed it. The optional row flag `temporary` uses the engine’s own check for a thread that would disappear on close. When it does, offer independent and parked drafts through an explicit exchange on New, scoped to the same project and agent.
 
 ### Beside the conversation
 
@@ -911,7 +917,7 @@ Add `--reader` to include the AT-SPI test and exercise the Linux desktop with GN
 
 ## Notices
 
-The model keeps at most six notices. Each has its own five-second timer. The window records their rectangles before painting so an outside click handler can leave a dialog open under a notice. A known engine outage blocks new state-changing shortcuts. The client keeps responsibility for requests it already sent.
+The model keeps at most six notices. Each has its own five-second timer. An in-app chat notice disappears earlier when its turn is read, superseded or muted. The check uses its target, so an unrelated terminal or update card with the same title stays clickable. The window records their rectangles before painting so an outside click handler can leave a dialog open under a notice. A known engine outage blocks new state-changing shortcuts. The client keeps responsibility for requests it already sent.
 
 The terminal bridge compares successive reports for the same agent and lease. It ignores startup, panes visible in the active window and panes being returned to chat. A response to an in-app or system notification carries a pane address and the identity of the GPUI view. The window checks both before following it to the correct split. System tags are opaque. The bridge keeps the last 256 outstanding responses and discards closed panes.
 

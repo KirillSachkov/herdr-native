@@ -667,6 +667,7 @@ labels! {
     IT_TOOK_TOO_LONG_TO_OPEN: "It took too long to open the file", "Файл открывался слишком долго";
     KB: "KB", "КБ";
     KEEP_MINE: "Keep mine", "Оставить мой";
+    CLOSED_WINDOW_DRAFT: "A closed window has a draft of this file", "В закрытом окне остался черновик этого файла";
     KEEP_PLANNING: "Keep planning", "Планировать дальше";
     KEYBOARD_SHORTCUTS: "Keyboard shortcuts", "Горячие клавиши";
     EDIT_SHORTCUTS: "Edit keyboard shortcuts…", "Изменить горячие клавиши…";

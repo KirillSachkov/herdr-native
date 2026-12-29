@@ -31,6 +31,12 @@ impl Model {
             title: Title::Words(past.title.clone()),
             project: past.project.clone(),
             opened: past.created,
+            original: self
+                .desk
+                .kept
+                .draft_owners
+                .get(&old)
+                .and_then(|owner| owner.recovering(&past.folder)),
             updated: past.updated,
             reading: true,
             ..Row::default()
@@ -101,6 +107,7 @@ impl Model {
         } else if !occupied {
             saved.next.remove(chat);
         }
+        saved.draft_owners.remove(old);
         self.desk.put_back(Some(&chat.to_owned()), draft);
     }
 }

@@ -101,6 +101,30 @@ fn the_current_session_and_its_draft_return_without_a_journal_row(cx: &mut TestA
 }
 
 #[gpui::test]
+fn the_draft_of_a_reopened_session_survives_recovery_and_moves_to_the_confirmed_owner(
+    cx: &mut TestAppContext,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("window.json");
+    let mut reopened = entry("shop");
+    reopened.original = Some(2);
+    let mut scene = Scene::new(cx, Some(path.clone()), vec![reopened, elsewhere()]);
+    scene.press("row-shop");
+    scene.tell("shop", Head::default());
+    scene.write("add tea");
+    scene.pass(450);
+    drop(scene);
+    let mut scene = Scene::new(cx, Some(path), vec![elsewhere()]);
+    assert_eq!(scene.field(), "add tea");
+    restored(&mut scene);
+    assert_eq!(scene.field(), "add tea");
+    let mut replacement = entry("found");
+    replacement.opened += 1;
+    scene.rows(vec![replacement], &[]);
+    assert_eq!(scene.field(), "");
+}
+
+#[gpui::test]
 fn a_delayed_recovery_moves_only_its_draft_and_never_steals_focus(cx: &mut TestAppContext) {
     let mut scene = draft(cx, None);
     reconnect(&mut scene, vec![elsewhere()]);

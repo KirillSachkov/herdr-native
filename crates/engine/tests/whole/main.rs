@@ -2426,3 +2426,69 @@ fn a_silent_codex_steer_expires_during_a_live_answer_across_restart() {
         "2\n"
     );
 }
+
+#[test]
+fn pinning_an_empty_thread_does_not_make_it_reopenable() {
+    let rig = Rig::new("empty-thread", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "codex");
+    assert_eq!(
+        view.ask(Request::Pin {
+            chat: CHAT.into(),
+            on: true
+        }),
+        None
+    );
+    let pinned = view.till("pinned", |s| s.rows.iter().any(|r| r.pinned > 0));
+    assert!(pinned.row().temporary);
+    let opened = pinned.row().opened;
+    assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+    assert_eq!(
+        view.ask(Request::Reopen { chat: CHAT.into() }),
+        Some(Refusal::NoChat)
+    );
+    assert_eq!(
+        view.ask(Request::Open {
+            chat: CHAT.into(),
+            agent: "claude".into(),
+            folder: rig.root.join("work").to_string_lossy().into_owned(),
+            session: "session-two".into(),
+            title: "shop".into(),
+            terminal_opened: Some(opened),
+        }),
+        None
+    );
+    let claimed = view.till("terminal", |s| s.rows.iter().any(|r| r.agent == "claude"));
+    assert_eq!(claimed.row().opened, opened);
+    assert_ne!(claimed.row().first_opened(), opened);
+}
+
+#[test]
+fn the_draft_origin_outlives_reopening_from_another_client_and_a_restart() {
+    let mut rig = Rig::new("thread-origin", USUAL);
+    let mut view = rig.view();
+    view.begin(&rig, "claude");
+    view.send("1", "shop", true);
+    let original = view.answered("shop").row().opened;
+    assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+    let mut other = rig.view();
+    let before = millis();
+    assert_eq!(other.ask(Request::Reopen { chat: CHAT.into() }), None);
+    other.watch();
+    let restored = other.now();
+    assert!(restored.row().opened >= before);
+    assert_eq!(restored.row().first_opened(), original);
+    assert_eq!(
+        view.till("reopened", |s| !s.rows.is_empty())
+            .row()
+            .first_opened(),
+        original
+    );
+    assert_eq!(other.ask(Request::Close { chat: CHAT.into() }), None);
+    rig.crash();
+    rig.again();
+    let mut last = rig.view();
+    assert_eq!(last.ask(Request::Reopen { chat: CHAT.into() }), None);
+    last.watch();
+    assert_eq!(last.now().row().first_opened(), original);
+}

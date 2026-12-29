@@ -4,7 +4,7 @@
 mod merge;
 
 use super::doc::{Came, Doc, Kind};
-use super::edits::Edits;
+use super::edits::{Edits, Offer};
 use super::grid::{Grid, Sheet as TableSheet, sheets};
 use super::leaves::Leaves;
 use super::live::{Live, Previews, Said};
@@ -112,6 +112,7 @@ struct Field {
 }
 
 pub struct Paper {
+    view: gpui::WeakEntity<super::FilesView>,
     model: Entity<Model>,
     edits: Rc<RefCell<Edits>>,
     /// Of the whole panel: while it is there the selected lines are seen.
@@ -257,6 +258,7 @@ fn quote(editor: Option<&Rope>, text: &str, picked: &Picked) -> String {
 
 impl Paper {
     pub(super) fn new(
+        view: gpui::WeakEntity<super::FilesView>,
         model: Entity<Model>,
         edits: Rc<RefCell<Edits>>,
         previews: Previews,
@@ -268,6 +270,7 @@ impl Paper {
         let prints = Prints::of(cx);
         cx.observe(&prints, |_, _, cx| cx.notify()).detach();
         Self {
+            view,
             model,
             edits,
             focus,
@@ -1220,10 +1223,90 @@ impl Paper {
             .children(buttons)
     }
 
+    fn closed_draft(&self, cx: &App) -> Option<Offer> {
+        let model = self.model.read(cx);
+        if self.doc.dirty || !self.doc.can_merge() || model.desk.kept.panel.tab != Some(Tab::Files)
+        {
+            return None;
+        }
+        self.edits.borrow().offer(&self.doc.full, model)
+    }
+
+    fn recover(&mut self, offer: &Offer, turn: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let active = move |paper: &Self, offer: &Offer, window: &Window, cx: &Context<Self>| {
+            let model = paper.model.read(cx);
+            window.is_window_active()
+                && cx.active_window() == Some(window.window_handle())
+                && model.front
+                && paper.turn == turn
+                && paper.closed_draft(cx).as_ref() == Some(offer)
+                && model.root().as_ref() == Some(&paper.doc.root)
+                && paper.view.upgrade().is_some_and(|view| {
+                    view.read(cx)
+                        .paper()
+                        .is_some_and(|p| p.entity_id() == cx.entity_id())
+                })
+        };
+        if !active(self, offer, window, cx) {
+            return;
+        }
+        let full = self.doc.full.clone();
+        let Some((file, edit)) = self.edits.borrow().transfer(&full, offer) else {
+            return;
+        };
+        let offer = offer.clone();
+        let stage = cx.background_spawn(async move {
+            let found = papers::read(&full, None)?;
+            if !matches!(&found, Found::Text(text) if !text.is_part && text.letters.is_none()) {
+                return Err(io::Error::from(io::ErrorKind::InvalidData));
+            }
+            let publish = client::prepare_private(&file, &serde_json::to_vec(&edit)?)?;
+            Ok((found, publish))
+        });
+        cx.spawn_in(window, async move |paper, cx| {
+            let staged = stage.await;
+            let _ = paper.update_in(cx, |paper, window, cx| {
+                if !active(paper, &offer, window, cx) {
+                    return;
+                }
+                let accepted = staged.and_then(|(found, publish)| {
+                    let disk = paper
+                        .edits
+                        .borrow_mut()
+                        .accept(&paper.doc.full, &offer, publish)?;
+                    cx.background_spawn(async move { disk.write() }).detach();
+                    Ok(found)
+                });
+                match accepted {
+                    Ok(found) => {
+                        paper.as_text = true;
+                        paper.doc = Doc::new(&paper.doc.root, &paper.doc.path);
+                        paper.came(Ok(found), None, window, cx);
+                    }
+                    Err(error) => paper
+                        .model
+                        .update(cx, |m, cx| m.failure(error.to_string(), cx)),
+                }
+            });
+        })
+        .detach();
+    }
+
     /// What has to be decided, or known, before the text is worked on.
     fn bars(&self, form: Form, look: Look, cx: &mut Context<Self>) -> Vec<gpui::Div> {
         let doc = &self.doc;
         let mut out = vec![];
+        if let Some(offer) = self.closed_draft(cx) {
+            let turn = self.turn;
+            let recover = act("recover-file-draft", tr::RESTORE.get(), true, look).on_click(
+                cx.listener(move |paper, _, window, cx| paper.recover(&offer, turn, window, cx)),
+            );
+            out.push(Self::bar(
+                tr::CLOSED_WINDOW_DRAFT.get().into(),
+                look,
+                vec![recover.into_any_element()],
+            ));
+        }
         if doc.newer.is_some() {
             let theirs = act("take-theirs", tr::TAKE_ONE_ON_DISK.get(), false, look)
                 .on_click(cx.listener(|paper, _, window, cx| paper.choose(false, window, cx)));

@@ -32,6 +32,7 @@ pub struct Notice {
     kind: Kind,
     action: Option<Action>,
     _timer: Task<()>,
+    chat: Option<crate::ChatAlert>,
 }
 
 #[derive(Default)]
@@ -137,13 +138,40 @@ impl Model {
         action: impl Fn(&mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.attention_for(None, title, body, action, cx);
+    }
+
+    /// An in-app card follows the same turn and visibility as its system
+    /// counterpart. Two cards can have identical words and different owners.
+    pub fn attention_for(
+        &mut self,
+        chat: Option<crate::ChatAlert>,
+        title: String,
+        body: String,
+        action: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.post(
             Kind::Attention,
             Some(title),
             body,
             Some(Rc::new(action)),
             cx,
-        );
+        )
+        .chat = chat;
+    }
+
+    pub(crate) fn retire_chat_notices(&mut self, cx: &mut Context<Self>) {
+        if self.notices.shown.is_empty() {
+            return;
+        }
+        let mut shown = std::mem::take(&mut self.notices.shown);
+        let before = shown.len();
+        shown.retain(|n| n.chat.as_ref().is_none_or(|chat| chat.current(self)));
+        self.notices.shown = shown;
+        if self.notices.shown.len() != before {
+            cx.notify();
+        }
     }
 
     fn post(
@@ -153,7 +181,7 @@ impl Model {
         body: String,
         action: Option<Action>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> &mut Notice {
         let stack = &mut self.notices;
         if action.is_none() {
             stack
@@ -178,8 +206,10 @@ impl Model {
             kind,
             action,
             _timer: timer,
+            chat: None,
         });
         cx.notify();
+        stack.shown.last_mut().expect("just pushed")
     }
 
     fn dismiss(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Action> {

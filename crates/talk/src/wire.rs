@@ -895,6 +895,9 @@ pub struct Row {
     /// A copy of another one where nothing new was said yet.
     #[serde(default, skip_serializing_if = "is_false")]
     pub copy: bool,
+    /// Closing it now would remove it from the journal entirely.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub temporary: bool,
     /// What was said before is still being read.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reading: bool,
@@ -924,6 +927,9 @@ pub struct Row {
     pub since: Time,
     /// When it came into the list: it is placed by this.
     pub opened: Time,
+    /// Before the first undo of a close. Older rows only have `opened`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<Time>,
     /// When the person pinned it, 0: it is not.
     pub pinned: Time,
     pub updated: Time,
@@ -959,6 +965,12 @@ pub struct MergeSides {
 }
 
 impl Row {
+    /// Drafts follow the same thread through a close and reopen. Transient
+    /// actions, including notifications, still belong to one opening.
+    pub fn first_opened(&self) -> Time {
+        self.original.unwrap_or(self.opened)
+    }
+
     pub fn offers_ports(&self) -> bool {
         let local = |s: &str| s.starts_with('/') == cfg!(unix) && crate::dispatch::After::local(s);
         (self.status != Status::Idle || self.idle_host)

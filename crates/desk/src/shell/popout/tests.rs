@@ -108,6 +108,16 @@ fn main_model(
     links: Rc<RefCell<Vec<Peer>>>,
     cx: &mut TestAppContext,
 ) -> Entity<Model> {
+    recording_model(look, path, links, Rc::default(), cx)
+}
+
+fn recording_model(
+    look: Look,
+    path: std::path::PathBuf,
+    links: Rc<RefCell<Vec<Peer>>>,
+    calls: Rc<RefCell<Vec<Request>>>,
+    cx: &mut TestAppContext,
+) -> Entity<Model> {
     cx.update(|cx| {
         gpui_base::init(cx);
         crate::keys(None, cx);
@@ -116,7 +126,8 @@ fn main_model(
     cx.new(|cx| {
         let id = Cell::new(0);
         let mut m = Model::with_initial(
-            move |_| {
+            move |request| {
+                calls.borrow_mut().push(request);
                 id.set(id.get() + 1);
                 id.get()
             },
@@ -365,13 +376,13 @@ fn closing_the_window_keeps_only_unsent_comments_and_restores_their_editor() {
     saved.notes.all = vec![setup("waiting", 0), setup("sent", 12), setup("editing", 13)];
     saved.notes.hold(7, &["waiting".into()]);
     saved.notes.begun.push(setup("editing", 0));
-    let slot = WindowDraft::capture(&saved, "b", VecDeque::new()).unwrap();
-    saved.window_drafts.insert("b".into(), slot);
     let row = Row {
         chat: "b".into(),
         ..Default::default()
     };
-    let restored = WindowDraft::initial(&saved, &row);
+    let slot = WindowDraft::capture(&saved, &row, VecDeque::new()).unwrap();
+    saved.window_drafts.insert("b".into(), slot);
+    let restored = WindowDraft::initial(&saved, &row, saved.window_drafts.get("b"));
     assert_eq!(restored.notes.all.len(), 2);
     assert_eq!(restored.notes.begun.len(), 1);
     assert_eq!(
@@ -380,7 +391,7 @@ fn closing_the_window_keeps_only_unsent_comments_and_restores_their_editor() {
     );
     saved.notes.begun.clear();
     saved.notes.finish(7, Some(14));
-    assert!(WindowDraft::capture(&saved, "b", VecDeque::new()).is_none());
+    assert!(WindowDraft::capture(&saved, &row, VecDeque::new()).is_none());
 }
 
 #[gpui::test]
@@ -484,6 +495,92 @@ fn secondary_windows_leave_the_main_window_in_place_dark(cx: &mut TestAppContext
     separate_windows(Look::dark(), cx);
 }
 
+#[gpui::test]
+fn a_missing_copy_never_turns_a_private_answer_or_note_into_an_ordinary_message(
+    cx: &mut TestAppContext,
+) {
+    let copy = Row {
+        chat: "shop".into(),
+        folder: "/shop".into(),
+        opened: 4,
+        copy: true,
+        agent: "claude".into(),
+        ..Default::default()
+    };
+    let to = Parked::new(
+        copy.chat.clone(),
+        copy.folder.clone(),
+        copy.agent.clone(),
+        Draft::default(),
+    )
+    .recipient();
+    let mut profile = Kept::default();
+    profile.drafts.push((
+        copy.chat.clone(),
+        Draft {
+            text: "private".into(),
+            files: vec![],
+        },
+    ));
+    profile.answer_for.insert(copy.chat.clone(), to);
+    profile
+        .draft_owners
+        .insert(copy.chat.clone(), DraftOwner::new(&copy, None));
+    profile.notes.begun.push(crate::notes::Note {
+        text: "comment".into(),
+        ..Default::default()
+    });
+    let slot = WindowDraft::capture(&profile, &copy, VecDeque::new()).unwrap();
+    profile.window_drafts.insert(copy.chat.clone(), slot);
+    profile.folder.clone_from(&copy.folder);
+    profile.agent.clone_from(&copy.agent);
+    let model = cx.new(|cx| Model::with_initial(|_| 1, None, || profile, cx));
+    model.update(cx, |m, _| {
+        m.desk.here();
+        m.desk.rows_came(Vec::new(), &[]);
+        assert!(m.desk.kept.drafts.is_empty());
+        assert_eq!(m.desk.kept.parked.len(), 1);
+        assert_eq!(m.desk.kept.window_drafts["shop"].notes.begun.len(), 1);
+        assert!(m.park_label().is_none());
+    });
+}
+
+#[test]
+fn legacy_drafts_require_evidence_from_the_original_profile() {
+    let files = crate::files::Edits::new(None);
+    let row = Row {
+        chat: "shop".into(),
+        folder: "/shop".into(),
+        opened: 4,
+        ..Default::default()
+    };
+    let legacy = || {
+        serde_json::from_value::<Kept>(serde_json::json!({
+            "window_drafts":{"shop":{"draft":{"text":"saved text","files":[]}}}
+        }))
+        .unwrap()
+    };
+    let selected = || talk::Past {
+        chat: Some(row.chat.clone()),
+        created: row.opened,
+        agent: "claude".into(),
+        folder: "/shop".into(),
+        ..Default::default()
+    };
+    let mut known = legacy();
+    known.selected_session = Some(selected());
+    known.label_window_drafts(&files);
+    assert_eq!(known.window_slot(&row), Some(&row.chat));
+    let mut unknown = legacy();
+    unknown.label_window_drafts(&files);
+    assert!(unknown.window_slot(&row).is_none());
+    // Saving a later visit to an unrelated chat does not prove ownership.
+    unknown.selected_session = Some(selected());
+    let mut again: Kept = serde_json::from_slice(&serde_json::to_vec(&unknown).unwrap()).unwrap();
+    again.label_window_drafts(&files);
+    assert!(again.window_slot(&row).is_none());
+}
+
 #[test]
 fn at_capacity_the_existing_window_drafts_stay_reachable() {
     let mut saved = Kept::default();
@@ -502,6 +599,17 @@ fn at_capacity_the_existing_window_drafts_stay_reachable() {
     let windows = Windows::default();
     assert!(!windows.room(&saved, "site"));
     assert!(windows.room(&saved, "shop-0"));
+    let mut row = Row {
+        chat: "shop-0".into(),
+        opened: 1,
+        ..Default::default()
+    };
+    saved.window_drafts.get_mut("shop-0").unwrap().owner = Some(DraftOwner::new(&row, None));
+    assert!(windows.room(&saved, &windows.reserve(&saved, &row)));
+    row.opened = 2;
+    assert!(!windows.room(&saved, &windows.reserve(&saved, &row)));
+    row.original = Some(1);
+    assert!(windows.room(&saved, &windows.reserve(&saved, &row)));
     assert_eq!(saved.window_drafts.len(), DRAFTS);
     saved.window_drafts.remove("shop-0");
     assert!(windows.room(&saved, "site"));

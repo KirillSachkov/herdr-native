@@ -116,6 +116,12 @@ fn what_was_asked_with_no_engine_there_is_done_once_by_the_next_one() {
     let first = client.ask(new.clone());
     client.ask(Request::Watch { chat: CHAT.into() });
     assert_eq!(reply(&heard, first), None);
+    // The creation receipt can arrive before the first watch snapshot.
+    // Check the whole stream in case the snapshot arrived first.
+    hears(&heard, "the first watch snapshot", |word| match word {
+        Word::News(News::Chat { chat, .. }) if chat == CHAT => Some(()),
+        _ => None,
+    });
     rig.crash();
     // The client starts an engine by itself, and this one knows the chat.
     let sent = client.ask(send("u1", "hello"));

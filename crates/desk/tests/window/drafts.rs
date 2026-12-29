@@ -155,6 +155,249 @@ fn plain_enter_still_chooses_a_file_under_the_modified_send_preference(cx: &mut 
 }
 
 #[gpui::test]
+fn a_reused_pinned_name_and_time_never_give_another_project_the_old_field(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let mut empty = row("a", 1, Status::Idle);
+    empty.turn = 0;
+    empty.temporary = true;
+    empty.pinned = 2;
+    scene.rows(vec![empty], &[]);
+    attach(&mut scene);
+    scene.write("One red apple");
+    scene.rows(vec![], &["a"]);
+    let mut other = row("a", 1, Status::Idle);
+    other.project = "/w/site".into();
+    other.folder = "/w/site".into();
+    other.agent = "codex".into();
+    other.session = Some("session-two".into());
+    scene.rows(vec![other], &[]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    assert_eq!(scene.field(), "");
+    assert!(!scene.sees("file: cart.rs") && !scene.sees("park-draft"));
+    scene.go(Page::New);
+    assert!(!scene.sees("park-draft"));
+    scene.go(Page::Chat("b".into()));
+    scene.go(Page::New);
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "One red apple");
+    assert!(scene.sees("file: cart.rs"));
+    assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
+fn a_real_session_at_turn_zero_only_offers_its_field_to_the_reopened_thread(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::three(cx);
+    let mut original = row("a", 1, Status::Idle);
+    original.turn = 0;
+    original.session = Some("shop-one".into());
+    scene.rows(vec![original.clone()], &[]);
+    scene.write("submit later");
+    scene.rows(vec![], &["a"]);
+    scene.go(Page::New);
+    assert!(!scene.sees("park-draft"));
+    original.opened = 101;
+    original.original = Some(1);
+    scene.rows(vec![original], &[]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    assert_eq!(scene.field(), "submit later");
+    scene.rows(vec![row("a", 102, Status::Idle)], &[]);
+    assert_eq!(scene.field(), "");
+    assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
+fn closing_a_copy_without_a_first_message_discards_the_local_field_on_success(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::with(cx, Head::default());
+    let mut copy = row("a", 1, Status::Idle);
+    copy.copy = true;
+    scene.rows(vec![copy], &[]);
+    scene.write("начал");
+    assert_eq!(scene.desk(|d| d.draft().text), "начал");
+    scene.keys("cmd-w");
+    let to = scene.last.get();
+    assert!(scene.asked().contains(&Request::Close { chat: "a".into() }));
+    scene.rows(vec![], &["a"]);
+    assert!(scene.desk(|d| d.page == Page::New));
+    assert!(!scene.sees("park-draft"));
+    scene.hear(vec![Word::News(News::Reply { to, error: None })]);
+    assert!(scene.desk(|d| d.kept.drafts.is_empty() && d.row("a").is_none()));
+    assert_eq!(scene.field(), "");
+    assert!(!scene.sees("park-draft"));
+}
+
+#[gpui::test]
+fn a_close_receipt_before_the_list_keeps_only_the_explicitly_parked_message(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::with(cx, Head::default());
+    let mut copy = row("a", 1, Status::Idle);
+    copy.copy = true;
+    scene.rows(vec![copy], &[]);
+    scene.write("kept");
+    scene.press("park-draft");
+    attach(&mut scene);
+    scene.write("discard this one");
+    scene.keys("cmd-w");
+    scene.hear(vec![Word::News(News::Reply {
+        to: scene.last.get(),
+        error: None,
+    })]);
+    scene.rows(vec![], &["a"]);
+    assert!(scene.desk(|d| d.kept.drafts.is_empty()));
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "kept");
+    assert!(!scene.sees("file: cart.rs"));
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "");
+}
+
+#[gpui::test]
+fn if_another_client_wins_the_close_the_local_field_is_not_lost(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let mut copy = row("a", 1, Status::Idle);
+    copy.copy = true;
+    scene.rows(vec![copy], &[]);
+    scene.write("kept");
+    scene.keys("cmd-w");
+    let to = scene.last.get();
+    scene.rows(vec![], &["a"]);
+    scene.hear(vec![Word::News(News::Reply {
+        to,
+        error: Some(Refusal::NoChat),
+    })]);
+    assert!(scene.desk(|d| d.row("a").is_none()));
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "kept");
+}
+
+#[gpui::test]
+fn refusing_a_copy_close_restores_its_field_and_never_duplicates_the_attachment(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::three(cx);
+    let mut copy = row("a", 1, Status::Idle);
+    copy.copy = true;
+    scene.rows(vec![copy], &[]);
+    attach(&mut scene);
+    scene.write("new direction");
+    scene.keys("cmd-w");
+    let to = scene.last.get();
+    assert!(scene.desk(|d| d.row("a").is_none()));
+    scene.go(Page::New);
+    assert!(!scene.sees("park-draft"));
+    scene.hear(vec![Word::News(News::Reply {
+        to,
+        error: Some(Refusal::NotReceived),
+    })]);
+    assert!(scene.desk(|d| d.row("a").is_some()));
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    assert_eq!(scene.field(), "new direction");
+    assert!(scene.sees("file: cart.rs"));
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "");
+    assert!(!scene.sees("file: cart.rs"));
+    assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
+fn a_late_close_success_cannot_discard_a_later_revision(cx: &mut TestAppContext) {
+    let mut scene = Scene::with(cx, Head::default());
+    let mut copy = row("a", 1, Status::Idle);
+    copy.copy = true;
+    scene.rows(vec![copy.clone()], &[]);
+    scene.write("old");
+    scene.keys("cmd-w");
+    let to = scene.last.get();
+    scene.rows(vec![copy], &[]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.write(" and new");
+    scene.hear(vec![Word::News(News::Reply { to, error: None })]);
+    assert_eq!(scene.desk(|d| d.draft().text), "old and new");
+}
+
+#[gpui::test]
+fn a_late_close_refusal_cannot_give_a_reused_name_someone_elses_draft(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let mut copy = row("a", 1, Status::Idle);
+    copy.copy = true;
+    scene.rows(vec![copy], &[]);
+    scene.write("new direction");
+    scene.keys("cmd-w");
+    let to = scene.last.get();
+    scene.rows(vec![row("a", 2, Status::Idle)], &[]);
+    scene.hear(vec![Word::News(News::Reply {
+        to,
+        error: Some(Refusal::NotReceived),
+    })]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    assert_eq!(scene.field(), "");
+    assert!(!scene.sees("park-draft"));
+    scene.go(Page::New);
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "new direction");
+    assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
+fn a_deleted_copy_keeps_its_attachment_for_the_explicit_next_agent(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    let mut copy = row("a", 1, Status::Idle);
+    copy.copy = true;
+    scene.rows(vec![copy], &[]);
+    attach(&mut scene);
+    scene.write("new direction");
+    scene.press("agent");
+    scene.press("line-1");
+    assert!(scene.desk(|d| d.next_agent().is_some()));
+    scene.rows(vec![], &["a"]);
+    scene.go(Page::New);
+    assert!(!scene.sees("park-draft"));
+    scene.press("agent");
+    scene.press("line-1");
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "new direction");
+    assert!(scene.sees("file: cart.rs"));
+    assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
+fn an_empty_thread_lost_on_restart_keeps_the_chosen_recipient(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("window.json");
+    let mut empty = row("a", 1, Status::Idle);
+    empty.temporary = true;
+    empty.turn = 0;
+    let mut scene = Scene::new(cx, Some(path.clone()), vec![empty]);
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.write("for codex");
+    scene.press("agent");
+    scene.press("line-1");
+    assert!(scene.desk(|d| d.next_agent().is_some_and(|n| n.agent == "codex")));
+    scene.pass(450);
+    drop(scene);
+    let mut scene = Scene::new(cx, Some(path), vec![row("b", 2, Status::Idle)]);
+    scene.go(Page::Chat("b".into()));
+    scene.go(Page::New);
+    assert!(scene.desk(|d| d.agent_here().unwrap().agent == "claude"));
+    assert!(!scene.sees("park-draft"));
+    scene.press("agent");
+    scene.press("line-1");
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "for codex");
+    assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
 fn an_unstarted_copy_with_a_parked_draft_is_kept_on_switch(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);
     let mut copy = row("a", 1, Status::Idle);

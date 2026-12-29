@@ -159,6 +159,8 @@ pub struct Kept {
     before_plan: Option<Access>,
     /// When it came into the list.
     pub created: Time,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original: Option<Time>,
     #[serde(default)]
     pinned: Time,
     /// The person marked it so.
@@ -448,6 +450,7 @@ impl Chat {
             before_plan: None,
             family: Family::default(),
             created: at,
+            original: None,
             pinned: 0,
             unread: false,
             name: String::new(),
@@ -893,6 +896,7 @@ impl Chat {
             terminal: self.kept.terminal.clone(),
             idle_host: status == Status::Idle && self.kept.run.is_some() && self.observable(),
             copy: self.is_bare_copy(),
+            temporary: self.kept.redo.is_none() && !self.survives_close(self.is_bare_copy()),
             reading: self.kept.reads,
             settings: settings.clone(),
             title: self.title(),
@@ -920,6 +924,7 @@ impl Chat {
             turn: self.list_turn(),
             since: talk.head().since,
             opened: self.kept.created,
+            original: self.kept.original,
             pinned: self.kept.pinned,
             updated: self.kept.updated,
         }
@@ -2543,6 +2548,10 @@ impl Chat {
         self.forget_host();
         self.kept.talk.hold();
         self.pin(false);
+        self.survives_close(is_bare)
+    }
+
+    fn survives_close(&self, is_bare: bool) -> bool {
         let talk = &self.kept.talk;
         self.kept.appointment.is_some()
             || !is_bare
@@ -2551,7 +2560,14 @@ impl Chat {
 
     /// Back in the list, on top.
     pub fn reopened(&mut self) {
-        (self.kept.created, self.unsaved) = (now(), true);
+        self.shown_at(now());
+    }
+
+    /// A terminal supplies its own position in the list. That time need
+    /// not be unique, even for the same name and folder.
+    pub fn shown_at(&mut self, at: Time) {
+        self.kept.original.get_or_insert(self.kept.created);
+        (self.kept.created, self.unsaved) = (at, true);
     }
 
     // For views and the journal.

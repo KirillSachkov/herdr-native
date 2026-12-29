@@ -681,8 +681,10 @@ impl FilesView {
             None => {
                 let (model, edits) = (self.model.clone(), self.edits.clone());
                 let focus = self.focus.clone();
+                let view = cx.weak_entity();
                 let paper = cx.new(|cx| {
                     Paper::new(
+                        view,
                         model,
                         edits,
                         self.previews.clone(),
@@ -965,7 +967,9 @@ impl FilesView {
         let edits = self.edits.borrow();
         let left = edits.paths(root).filter(|p| !clean.contains(p));
         let dirty = dirty.iter().map(|d| d.path.as_str());
-        left.chain(dirty).map(str::to_owned).collect()
+        let mut paths = left.chain(dirty).map(str::to_owned).collect();
+        edits.closed_paths(root, self.model.read(cx), &mut paths);
+        paths
     }
 
     fn line(

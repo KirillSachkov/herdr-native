@@ -375,7 +375,8 @@ enum Asked {
     SuggestTitle(u64),
     Close {
         row: Box<Row>,
-        draft: Option<Draft>,
+        field: Option<crate::shell::popout::ClosingField>,
+        gone: bool,
     },
     /// The first send follows this request to create its thread.
     New(u64),
@@ -546,9 +547,14 @@ impl Model {
             notes_stamp: 0,
             reminder: None,
         };
+        model
+            .desk
+            .kept
+            .label_window_drafts(&model.file_edits.borrow());
         if model.reminders(cx) {
             model.save(cx);
         }
+        cx.observe_self(Self::retire_chat_notices).detach();
         model.follow(cx);
         model
     }
@@ -857,7 +863,14 @@ impl Model {
                         .first_drafts
                         .retain(|chat, _| !gone.contains(chat));
                     self.asked.retain(|_, a| match a {
-                        Asked::Close { row, .. } => !gone.contains(&row.chat),
+                        Asked::Close {
+                            row, gone: removed, ..
+                        } => {
+                            // The broadcast can precede our own reply, or
+                            // another client may have closed this copy.
+                            *removed |= gone.contains(&row.chat);
+                            row.copy || !*removed
+                        }
                         // Keep the receipt and its notes, but never restore
                         // text into a new conversation that reuses the ID.
                         Asked::Command(chat, _)
@@ -908,7 +921,21 @@ impl Model {
                 });
                 self.recover_missing(&mut rows, &gone);
                 self.rewind_rows(&rows, &gone, cx);
+                let replaced = rows.iter().any(|row| {
+                    page.chat() == Some(&row.chat)
+                        && self
+                            .desk
+                            .kept
+                            .draft_owners
+                            .get(&row.chat)
+                            .is_some_and(|owner| !owner.owns(row))
+                });
                 self.desk.rows_came(rows, &gone);
+                if replaced {
+                    self.new_target(cx);
+                    cx.emit(Happened::Rewrite);
+                    self.save(cx);
+                }
                 self.field_errors
                     .retain(|chat, _| !gone.contains(chat) && self.desk.row(chat).is_some());
                 for open in &mut self.open {
@@ -1313,13 +1340,11 @@ impl Model {
                         self.warn(tr::COULDNT_RENAME_IT.get(), words.into(), cx);
                     }
                     Some(Asked::Close { .. }) => {
-                        if let Some(Asked::Close { row, draft }) = self.asked.remove(&to) {
+                        if let Some(Asked::Close {
+                            row, gone: false, ..
+                        }) = self.asked.remove(&to)
+                        {
                             self.desk.kept.closed.retain(|id| id != &row.chat);
-                            if let Some(saved) = draft
-                                && !self.desk.kept.drafts.iter().any(|d| d.0 == row.chat)
-                            {
-                                self.desk.put_back(Some(&row.chat), saved);
-                            }
                             if self.desk.row(&row.chat).is_none() {
                                 self.desk.rows_came(vec![*row], &[]);
                             }
@@ -1409,6 +1434,15 @@ impl Model {
                     self.first_receipt(chat, to, true, cx);
                 }
                 match accepted {
+                    Some(Asked::Close {
+                        row,
+                        field: Some(field),
+                        ..
+                    }) => {
+                        field.accepted(&row.chat, &mut self.desk.kept);
+                        self.save(cx);
+                        cx.notify();
+                    }
                     Some(Asked::New(_)) => self.creation_received(to, cx),
                     Some(Asked::Rename | Asked::CheckedRename) => {
                         self.find_consoles(true, cx);
@@ -2416,6 +2450,9 @@ impl Model {
         if self.two_columns != both {
             self.two_columns = both;
             if self.desk.pair.is_some() {
+                // This change can happen inside the frame that draws the
+                // cards, before another observer can run.
+                self.retire_chat_notices(cx);
                 self.follow(cx);
                 cx.notify();
             }
@@ -3049,6 +3086,12 @@ impl Model {
         true
     }
 
+    pub(crate) fn closing_chat(&self, chat: &str) -> bool {
+        self.asked
+            .values()
+            .any(|ask| matches!(ask, Asked::Close { row,.. } if row.chat == chat))
+    }
+
     pub fn close(&mut self, chat: &str, cx: &mut Context<Self>) {
         let Some(row) = self.desk.row(chat) else {
             return;
@@ -3071,14 +3114,7 @@ impl Model {
             return self.say(words.into(), cx);
         }
         let row = Box::new(row.clone());
-        let draft = self
-            .desk
-            .kept
-            .drafts
-            .iter()
-            .find(|d| row.copy && d.0 == chat)
-            .map(|d| d.1.clone());
-        let id = (self.ask)(if closable(&row) {
+        let request = if closable(&row) {
             Request::Close {
                 chat: chat.to_owned(),
             }
@@ -3087,9 +3123,36 @@ impl Model {
                 chat: chat.to_owned(),
                 turn: row.turn,
             }
-        });
-        self.asked.insert(id, Asked::Close { row, draft });
-        self.take_out(chat, cx);
+        };
+        if row.copy && self.windows.single() {
+            if self.windows.close_copy(row, request, cx) {
+                self.take_out(chat, cx);
+            }
+        } else {
+            self.request_close(row, request, None, cx);
+        }
+    }
+
+    pub(crate) fn request_close(
+        &mut self,
+        row: Box<Row>,
+        request: Request,
+        slot: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = (self.ask)(request);
+        if slot.is_none() {
+            self.take_out(&row.chat, cx);
+        }
+        let field = self.desk.kept.closing_field(&row, slot);
+        self.asked.insert(
+            id,
+            Asked::Close {
+                row,
+                field,
+                gone: false,
+            },
+        );
     }
 
     fn take_out(&mut self, chat: &str, cx: &mut Context<Self>) {

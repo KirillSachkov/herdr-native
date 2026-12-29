@@ -5,11 +5,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::{fs, io};
+use talk::wire::Row;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edit {
@@ -28,6 +29,7 @@ impl Edit {
 
 pub struct Edits {
     all: BTreeMap<PathBuf, Edit>,
+    revision: u64,
     disk: Disk,
     // The main window keeps the drafts of closed windows, without keeping
     // their views or connections alive. Only the main window has children.
@@ -38,6 +40,29 @@ pub struct Edits {
 struct Window {
     chat: String,
     opened: talk::Time,
+    // Preserve the digest of profiles from before the folder was recorded.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    folder: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Offer {
+    window: Window,
+    revision: u64,
+    destination: u64,
+}
+
+impl Window {
+    fn matches(&self, row: &Row, edits: &Edits) -> bool {
+        row.chat == self.chat
+            && row.first_opened() == self.opened
+            && (row.folder == self.folder
+                || self.folder.is_empty()
+                    && edits
+                        .all
+                        .values()
+                        .all(|edit| edit.root == row.folder || edit.root == row.checkout))
+    }
 }
 
 /// Keep these in a distinct envelope. An older reader must never mistake
@@ -146,6 +171,7 @@ impl Edits {
     fn empty(folder: Option<PathBuf>, window: Option<Window>) -> Self {
         Self {
             all: BTreeMap::new(),
+            revision: 0,
             windows: BTreeMap::new(),
             disk: Disk {
                 folder,
@@ -168,29 +194,148 @@ impl Edits {
             .clone()
     }
 
-    pub fn separate(&mut self, chat: &str, opened: talk::Time) -> Rc<RefCell<Edits>> {
+    fn key(&self, row: &Row) -> Window {
+        let mut key = Window {
+            chat: row.chat.clone(),
+            opened: row.first_opened(),
+            folder: String::new(),
+        };
+        if !self
+            .windows
+            .get(&key)
+            .is_some_and(|s| key.matches(row, &s.borrow()))
+        {
+            key.folder.clone_from(&row.folder);
+        }
+        key
+    }
+
+    pub fn separate(&mut self, row: &Row) -> Rc<RefCell<Edits>> {
         self.windows.retain(|_, slot| {
             let edits = slot.borrow();
             Rc::strong_count(slot) > 1 || !edits.all.is_empty() || !edits.disk.idle()
         });
-        self.window(Window {
-            chat: chat.into(),
-            opened,
-        })
+        self.window(self.key(row))
     }
 
-    pub fn has_separate(&self, chat: &str, opened: talk::Time) -> bool {
-        let window = Window {
-            chat: chat.into(),
-            opened,
-        };
+    pub fn has_separate(&self, row: &Row) -> bool {
         self.windows
-            .get(&window)
+            .get(&self.key(row))
             .is_some_and(|edits| !edits.borrow().all.is_empty())
     }
 
-    /// The main view can see a closed editor's draft too. Only the matching
-    /// thread window may recover the text.
+    pub(crate) fn legacy_window(
+        &self,
+        chat: &str,
+        selected: Option<(talk::Time, &str)>,
+    ) -> Option<(talk::Time, String)> {
+        let mut known = selected.map(|(at, folder)| (at, folder.to_owned()));
+        for (window, slot) in self.windows.iter().filter(|(w, _)| w.chat == chat) {
+            let edits = slot.borrow();
+            if edits.all.is_empty() {
+                continue;
+            }
+            let folder = if window.folder.is_empty() {
+                let root = &edits.all.values().next()?.root;
+                if !edits.all.values().all(|e| e.root == *root) {
+                    return None;
+                }
+                root.clone()
+            } else {
+                window.folder.clone()
+            };
+            let owner = (window.opened, folder);
+            if known.as_ref().is_some_and(|earlier| *earlier != owner) {
+                return None;
+            }
+            known = Some(owner);
+        }
+        known
+    }
+
+    fn closed<'a>(
+        &'a self,
+        model: &'a crate::Model,
+    ) -> impl Iterator<Item = (&'a Window, &'a Rc<RefCell<Edits>>)> {
+        self.windows.iter().filter(move |(window, slot)| {
+            Rc::strong_count(slot) == 1
+                && model.desk.has_list()
+                && model.remote_machine().is_none()
+                && model
+                    .desk
+                    .row(&window.chat)
+                    .is_none_or(|r| !window.matches(r, &slot.borrow()))
+                && !model.closing_chat(&window.chat)
+        })
+    }
+
+    pub(super) fn closed_paths(
+        &self,
+        root: &str,
+        model: &crate::Model,
+        paths: &mut std::collections::HashSet<String>,
+    ) {
+        for (_, slot) in self.closed(model) {
+            paths.extend(slot.borrow().paths(root).map(str::to_owned));
+        }
+    }
+
+    /// Just the owner and revision during layout. Copy text only on demand.
+    pub(super) fn offer(&self, full: &Path, model: &crate::Model) -> Option<Offer> {
+        if self.all.contains_key(full) {
+            return None;
+        }
+        self.closed(model).find_map(|(window, slot)| {
+            let edits = slot.borrow();
+            edits.all.contains_key(full).then(|| Offer {
+                window: window.clone(),
+                revision: edits.revision,
+                destination: model.draft_epoch,
+            })
+        })
+    }
+
+    pub(super) fn transfer(&self, full: &Path, offer: &Offer) -> Option<(PathBuf, Edit)> {
+        let file = self.disk.file(self.disk.folder.as_deref()?, full);
+        let src = self.windows.get(&offer.window)?.borrow();
+        Some((file, src.of(full)?.clone()))
+    }
+
+    /// Publish first, never replacing an existing draft. A failed transfer
+    /// leaves the original available, including after a restart.
+    pub(super) fn accept(
+        &mut self,
+        full: &Path,
+        offer: &Offer,
+        publish: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Disk> {
+        let busy = || io::Error::from(io::ErrorKind::WouldBlock);
+        let _one = self.disk.writes.try_lock().map_err(|_| busy())?;
+        if self.all.contains_key(full)
+            || self
+                .disk
+                .waits
+                .lock()
+                .expect("no panic with it held")
+                .contains_key(full)
+        {
+            return Err(busy());
+        }
+        let mut src = self
+            .windows
+            .get(&offer.window)
+            .ok_or_else(busy)?
+            .borrow_mut();
+        let edit = src
+            .of(full)
+            .filter(|_| src.revision == offer.revision)
+            .ok_or_else(busy)?;
+        publish()?;
+        self.all.insert(full.to_owned(), edit.clone());
+        Ok(src.put(full, None).expect("transferred edit"))
+    }
+
+    /// The main view can see a closed editor's draft too.
     pub fn separate_conflict(&self, full: &Path, desk: &crate::Desk, path: &str) -> Option<String> {
         self.windows.values().find_map(|edits| {
             let edits = edits.borrow();
@@ -207,10 +352,16 @@ impl Edits {
         let Some(window) = &self.disk.window else {
             return warning.into();
         };
-        let row = desk.row(&window.chat).filter(|r| r.opened == window.opened);
-        let title = row
-            .map(|r| crate::words::called(&r.title))
-            .unwrap_or_else(|| tr::DRAFT.get().into());
+        let row = desk.row(&window.chat).filter(|r| window.matches(r, self));
+        let Some(row) = row else {
+            return format!(
+                "{warning} · {} · {} · {}",
+                tr::FILES.get(),
+                talk::one_line(path),
+                tr::RESTORE.get()
+            );
+        };
+        let title = crate::words::called(&row.title);
         format!(
             "{warning} · {} · {title} · {}",
             tr::OPEN_WINDOW.get(),
@@ -233,6 +384,7 @@ impl Edits {
         if self.all.get(full) == edit.as_ref() {
             return None;
         }
+        self.revision += 1;
         match edit.clone() {
             Some(edit) => _ = self.all.insert(full.to_owned(), edit),
             None => _ = self.all.remove(full),
@@ -260,13 +412,79 @@ impl Edits {
 mod tests {
     use super::*;
 
+    fn row(chat: &str, opened: talk::Time) -> Row {
+        Row {
+            chat: chat.into(),
+            opened,
+            folder: "/w/shop".into(),
+            ..Default::default()
+        }
+    }
+
+    #[gpui::test]
+    fn a_remote_cwd_is_never_an_invitation_to_recover_a_local_file(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let model = cx.new(|cx| crate::Model::new(|_| 1, None, cx));
+        model.update(cx, |m, cx| {
+            let edit = Edit {
+                root: "/w/shop".into(),
+                path: "cart.txt".into(),
+                text: "local".into(),
+                version: "older".into(),
+            };
+            let path = edit.full();
+            let mut edits = Edits::new(None);
+            edits
+                .separate(&row("lost", 1))
+                .borrow_mut()
+                .put(&path, Some(edit));
+            assert!(edits.offer(&path, m).is_none());
+            m.desk.here();
+            m.desk.rows_came(Vec::new(), &[]);
+            assert!(edits.offer(&path, m).is_some());
+            m.attach_console(
+                crate::Console::remote("peer/main".into(), "/w/shop".into(), 5).unwrap(),
+                None,
+                true,
+                cx,
+            );
+            assert_eq!(m.remote_machine(), Some("peer"));
+            assert!(edits.offer(&path, m).is_none());
+            let mut paths = std::collections::HashSet::new();
+            edits.closed_paths("/w/shop", m, &mut paths);
+            assert!(paths.is_empty());
+        });
+    }
+
+    #[test]
+    fn old_window_files_confirm_a_unique_owner_only_in_their_original_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("edits");
+        fs::create_dir(&folder).unwrap();
+        let full = Path::new("/w/shop/cart.txt");
+        let key = serde_json::to_vec(&(serde_json::json!({"chat":"a", "opened":3}), full)).unwrap();
+        let file = folder.join(format!("window-{:x}.json", Sha256::digest(key)));
+        fs::write(file, br#"{"window":{"chat":"a","opened":3},"edit":{"root":"/w/shop","path":"cart.txt","text":"old","version":"one"}}"#).unwrap();
+        let mut main = Edits::new(Some(folder));
+        assert_eq!(main.legacy_window("a", None), Some((3, "/w/shop".into())));
+        assert_eq!(main.legacy_window("a", Some((4, "/w/shop"))), None);
+        let mut other = row("a", 3);
+        other.folder = "/w/site".into();
+        assert!(!main.has_separate(&other));
+        assert!(main.separate(&other).borrow().of(full).is_none());
+        assert_eq!(
+            main.separate(&row("a", 3)).borrow().of(full).unwrap().text,
+            "old"
+        );
+    }
+
     #[test]
     fn window_names_cannot_choose_paths_and_a_late_save_cannot_remove_newer_text() {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().join("edits");
         let mut main = Edits::new(Some(folder.clone()));
         let chat = "../../window.json";
-        let slot = main.separate(chat, 3);
+        let slot = main.separate(&row(chat, 3));
         let mut edits = slot.borrow_mut();
         let edit = Edit {
             root: "/w/shop".into(),
@@ -297,10 +515,10 @@ mod tests {
         assert!(serde_json::from_slice::<Edit>(&fs::read(&file).unwrap()).is_err());
         let mut main = Edits::new(Some(folder.clone()));
         assert!(main.of(&path).is_none());
-        assert!(main.separate(chat, 4).borrow().of(&path).is_none());
-        assert_eq!(main.separate(chat, 3).borrow().of(&path), Some(&edit));
+        assert!(main.separate(&row(chat, 4)).borrow().of(&path).is_none());
+        assert_eq!(main.separate(&row(chat, 3)).borrow().of(&path), Some(&edit));
         fs::rename(file, folder.join("window-renamed.json")).unwrap();
-        assert!(!Edits::new(Some(folder)).has_separate(chat, 3));
+        assert!(!Edits::new(Some(folder)).has_separate(&row(chat, 3)));
     }
 
     #[test]

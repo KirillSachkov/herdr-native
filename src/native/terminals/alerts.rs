@@ -206,8 +206,13 @@ impl Terminals {
             });
         } else if let Some(model) = self.model.as_ref().and_then(gpui::WeakEntity::upgrade) {
             let owner = cx.weak_entity();
+            let chat = match &target {
+                Target::Chat(chat) => Some(chat.clone()),
+                Target::Terminal { .. } => None,
+            };
             model.update(cx, |m, cx| {
-                m.attention(
+                m.attention_for(
+                    chat,
                     title,
                     body,
                     move |window, cx| {
@@ -430,34 +435,102 @@ mod tests {
         clicked(&model, &panel, cx);
     }
 
+    fn status(
+        model: &Entity<Model>,
+        chat: &str,
+        turn: u64,
+        status: AgentStatus,
+        cx: &mut VisualTestContext,
+    ) {
+        cx.update(|_, cx| {
+            model.update(cx, |m, cx| {
+                let mut row = m.desk.row(chat).cloned().unwrap_or_default();
+                row.chat = chat.into();
+                row.opened = 8;
+                row.turn = turn;
+                row.status = status;
+                row.agent = "codex".into();
+                row.folder = "/shop".into();
+                row.session = Some("unique-session".into());
+                row.title = serde_json::from_value(
+                    json!({"words":format!("Private first line: /shop/secret {chat}")}),
+                )
+                .unwrap();
+                let rows = serde_json::from_value(json!({
+                    "is": "rows", "revision": [0, 0], "rows": [row]
+                }))
+                .unwrap();
+                m.hear([client::Word::News(rows)], cx);
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn only_a_retired_chat_card_leaves_the_stack(cx: &mut TestAppContext) {
+        let (model, panel, mut window) = open(NotificationDelivery::InApp, cx);
+        let cx = &mut window;
+        cx.update(|w, cx| {
+            w.activate_window();
+            model.update(cx, |m, cx| m.say("Other message".into(), cx));
+        });
+        cx.run_until_parked();
+        news(&panel, "working", cx);
+        news(&panel, "blocked", cx);
+        let text = |cx: &VisualTestContext| {
+            model.read_with(cx, |m, _| {
+                m.notice().map(|n| n.body.clone()).unwrap_or_default()
+            })
+        };
+        assert_eq!(text(cx), "Checking the cart");
+        for chat in ["shop-a", "shop-b"] {
+            status(&model, chat, 1, AgentStatus::Working, cx);
+            status(&model, chat, 1, AgentStatus::Blocked, cx);
+            assert!(text(cx).ends_with(chat));
+        }
+        status(&model, "shop-b", 2, AgentStatus::Working, cx);
+        assert!(text(cx).ends_with("shop-a"), "{}", text(cx));
+        cx.update(|_, cx| model.update(cx, |m, cx| m.go(desk::Page::Chat("shop-a".into()), cx)));
+        cx.run_until_parked();
+        assert_eq!(text(cx), "Checking the cart");
+        status(&model, "shop-b", 2, AgentStatus::Idle, cx);
+        assert!(text(cx).ends_with("shop-b"));
+        cx.update(|_, cx| {
+            model.update(cx, |m, cx| {
+                let rows = serde_json::from_value(
+                    json!({"is":"rows","revision":[0,0],"rows":[],"gone":["shop-b"]}),
+                )
+                .unwrap();
+                m.hear([client::Word::News(rows)], cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(text(cx), "Checking the cart");
+        let label = model.read_with(cx, |m, _| {
+            format!("notice: {}", m.notice().unwrap().title.as_ref().unwrap())
+        });
+        let at = cx.debug_bounds(label.leak()).unwrap().center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            model.read_with(cx, |m, _| m.desk.page.clone()),
+            desk::Page::Terminal("one".into())
+        );
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.groups["one"].active.clone()),
+            "two"
+        );
+        assert_eq!(text(cx), "Other message");
+    }
+
     #[gpui::test]
     fn a_chat_notification_expires_on_the_next_turn_and_only_opens_its_own_thread(
         cx: &mut TestAppContext,
     ) {
         let (model, panel, mut window) = open(NotificationDelivery::System, cx);
         let cx = &mut window;
-        let post = |turn, status, cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                model.update(cx, |m, cx| {
-                    let mut row = m.desk.row("shop-alert").cloned().unwrap_or_default();
-                    row.chat = "shop-alert".into();
-                    row.opened = 8;
-                    row.turn = turn;
-                    row.status = status;
-                    row.agent = "codex".into();
-                    row.folder = "/shop".into();
-                    row.session = Some("unique-session".into());
-                    row.title =
-                        serde_json::from_value(json!({"words":"Private first line: /shop/secret"}))
-                            .unwrap();
-                    let rows = serde_json::from_value(json!({
-                        "is": "rows", "revision": [0, 0], "rows": [row]
-                    }))
-                    .unwrap();
-                    m.hear([client::Word::News(rows)], cx);
-                })
-            });
-            cx.run_until_parked();
+        let post = |turn, next, cx: &mut VisualTestContext| {
+            status(&model, "shop-alert", turn, next, cx);
         };
         post(1, AgentStatus::Working, cx);
         assert!(cx.delivered_system_notifications().is_empty());

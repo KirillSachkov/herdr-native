@@ -37,7 +37,10 @@ impl AppWindows {
         cx.update(|cx| {
             cx.subscribe(&model, move |m, e, cx| {
                 if let Happened::Attention(sound, chat) = e {
-                    assert!(chat.words(m.read(cx)).is_some());
+                    let (title, body) = chat.words(m.read(cx)).unwrap();
+                    m.update(cx, |m, cx| {
+                        m.attention_for(Some(chat.clone()), title, body, |_, _| {}, cx)
+                    });
                     sink.borrow_mut().push((*sound, chat.clone()));
                 }
             })
@@ -104,11 +107,19 @@ fn narrow_columns_alert_and_widening_retires_the_notice(cx: &mut TestAppContext)
     app.top.simulate_resize(size(px(560.), px(420.)));
     cx.run_until_parked();
     assert!(app.top.debug_bounds("other-thread").is_none());
+    app.model
+        .update(cx, |m, cx| m.say("Other notice".into(), cx));
     app.finish("a", cx);
     let notice = app.take("done", "a");
+    let text = |cx: &TestAppContext| {
+        app.model
+            .read_with(cx, |m, _| m.notice().unwrap().body.clone())
+    };
+    assert_eq!(text(cx), "Shop a");
     app.top.simulate_resize(size(px(1350.), px(1100.)));
     cx.run_until_parked();
     assert!(!app.model.read_with(cx, |m, _| notice.current(m)));
+    assert_eq!(text(cx), "Other notice");
     app.finish("a", cx);
     assert!(app.alerts.take().is_empty());
 }
@@ -141,6 +152,7 @@ fn only_the_focused_window_silences_a_chat_and_its_child(cx: &mut TestAppContext
     let question = app.take("blocked", "c");
     activate(extra, cx);
     assert!(!app.model.read_with(cx, |m, _| question.current(m)));
+    assert!(app.model.read_with(cx, |m, _| m.notice().is_none()));
     extra.update(cx, |_, w, _| w.remove_window()).unwrap();
     activate(app.main, cx);
     app.finish("b", cx);

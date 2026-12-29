@@ -126,6 +126,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn muting_retires_just_that_turns_card(cx: &mut TestAppContext) {
+        let model = cx.new(|cx| Model::new(|_| 1, None, cx));
+        model.update(cx, |m, cx| {
+            let row = row(Status::Blocked);
+            let target = ChatAlert::from_row(&row);
+            m.desk.rows_came(vec![row], &[]);
+            m.attention("Update".into(), "Information".into(), |_, _| {}, cx);
+            let (title, body) = target.words(m).unwrap();
+            m.attention_for(Some(target), title, body, |_, _| {}, cx);
+        });
+        cx.run_until_parked();
+        assert_ne!(
+            model.read_with(cx, |m, _| m.notice().unwrap().body.clone()),
+            "Information"
+        );
+        model.update(cx, |m, cx| m.quiet("cart".into(), 4, true, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            model.read_with(cx, |m, _| m.notice().unwrap().body.clone()),
+            "Information"
+        );
+    }
+
+    #[gpui::test]
     fn muting_and_a_second_visible_chat_suppress_sounds_without_replaying_them(
         cx: &mut TestAppContext,
     ) {

@@ -28,6 +28,21 @@ pub fn create_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Prepare the bytes away from the UI thread. A caller can recheck the
+/// destination immediately before publishing, or drop the staged file.
+pub fn prepare_private(
+    path: &Path,
+    bytes: &[u8],
+) -> io::Result<impl FnOnce() -> io::Result<()> + Send + use<>> {
+    let file = staged(path, bytes)?;
+    file.as_file().sync_all()?;
+    let path = path.to_owned();
+    Ok(move || {
+        file.persist_noclobber(path)?;
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

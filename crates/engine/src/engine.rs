@@ -1999,7 +1999,7 @@ impl Engine {
                         && let Some(at) = terminal_opened
                         && let Some(chat) = self.chats.get_mut(&is)
                     {
-                        chat.kept.created = (*at).min(now());
+                        chat.shown_at((*at).min(now()));
                     }
                     self.touched.insert(is.clone());
                     self.tell(&is)?;
@@ -2013,7 +2013,7 @@ impl Engine {
                 let [folder, session, title] = [folder, session, title].map(String::clone);
                 let mut new = Chat::found(chat.clone(), known, folder, session, title);
                 if let Some(at) = terminal_opened {
-                    new.kept.created = (*at).min(now());
+                    new.shown_at((*at).min(now()));
                 }
                 self.chats.insert(chat.clone(), new);
                 chat

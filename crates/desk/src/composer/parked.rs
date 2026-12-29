@@ -1,6 +1,7 @@
 //! An explicit swap keeps both drafts. A different chat, project or
 //! recipient must never inherit the parked files.
 use super::*;
+use crate::shell::popout::{DraftOwner, Lost};
 use chips::Chip;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -8,13 +9,18 @@ use std::ops::Range;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Parked {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) owner: Option<DraftOwner>,
+    /// Move an active field aside until its owner is known again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) held: bool,
     pub(crate) chat: String,
     folder: String,
     agent: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     first: bool,
     pub(crate) draft: Draft,
-    chips: Vec<Chip>,
+    pub(crate) chips: Vec<Chip>,
     selection: Range<usize>,
     reversed: bool,
 }
@@ -26,6 +32,13 @@ pub(crate) struct Recipient {
 }
 
 impl Parked {
+    pub(crate) fn message(folder: String, agent: String, draft: Draft, chips: Vec<Chip>) -> Self {
+        Self {
+            chips,
+            ..Self::new(String::new(), folder, agent, draft)
+        }
+    }
+
     pub(crate) fn new(chat: String, folder: String, agent: String, draft: Draft) -> Self {
         let end = draft.text.len();
         Self {
@@ -51,6 +64,12 @@ impl Parked {
             ..Self::new(chat, folder, agent, draft)
         }
     }
+}
+
+#[derive(PartialEq)]
+enum Choice {
+    Parked(usize),
+    Lost(Lost),
 }
 
 impl crate::desk::Desk {
@@ -104,6 +123,10 @@ impl crate::desk::Kept {
         let (_, draft) = self.drafts.remove(at);
         let chips = self.chips.remove(&chat).unwrap_or_default();
         let mut saved = Parked::new(chat, to.folder, to.agent, draft);
+        saved.owner = self
+            .draft_owners
+            .remove(&saved.chat)
+            .map(DraftOwner::private);
         saved.first = first;
         saved.chips = chips;
         self.parked.push(saved);
@@ -157,8 +180,11 @@ impl Model {
             .unwrap_or(Recipient { folder, agent });
         let mut moved = false;
         for saved in kept.parked.iter_mut().filter(|p| p.chat == chat) {
-            moved |= saved.first;
-            saved.chat.clear();
+            if saved.first || saved.owner.is_none() {
+                moved |= saved.first;
+                saved.chat.clear();
+                saved.owner = None;
+            }
         }
         if moved {
             self.first_draft_notice("", cx);
@@ -167,6 +193,7 @@ impl Model {
             return;
         };
         let draft = self.desk.kept.drafts.remove(at).1;
+        self.desk.kept.draft_owners.remove(chat);
         let chips = self.desk.kept.chips.remove(chat);
         if self.desk.kept.folder == to.folder
             && self.desk.new_agent().is_some_and(|a| a.agent == to.agent)
@@ -219,13 +246,34 @@ impl Model {
         (desk.page.chat().unwrap_or_default(), folder, agent)
     }
 
-    fn parked(&self) -> Option<usize> {
+    fn parked(&self) -> Option<Choice> {
         let (chat, folder, agent) = self.recipient();
-        self.desk
-            .kept
-            .parked
+        let parked = &self.desk.kept.parked;
+        // An exchange puts the current field at the end of the ordinary
+        // queue. Offer every lost message before cycling through that queue.
+        if self.desk.page == Page::New && self.desk.has_list() {
+            if let Some(i) = parked.iter().position(|p| {
+                p.owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.available(self, folder, agent))
+            }) {
+                return Some(Choice::Parked(i));
+            }
+            if let Some(source) = self.lost_message(folder, agent) {
+                return Some(Choice::Lost(source));
+            }
+        }
+        parked
             .iter()
-            .position(|p| p.chat == chat && p.folder == folder && p.agent == agent)
+            .position(|p| {
+                p.folder == folder
+                    && p.agent == agent
+                    && p.chat == chat
+                    && p.owner
+                        .as_ref()
+                        .is_none_or(|owner| self.desk.open().is_some_and(|r| owner.owns(r)))
+            })
+            .map(Choice::Parked)
     }
 
     pub(crate) fn park_label(&self) -> Option<tr::Text> {
@@ -248,9 +296,11 @@ impl Model {
     }
 
     fn exchange(&mut self, current: Option<Parked>, cx: &mut Context<Self>) -> Parked {
-        let parked = self
-            .parked()
-            .map(|index| self.desk.kept.parked.remove(index));
+        let parked = match self.parked() {
+            Some(Choice::Parked(index)) => Some(self.desk.kept.parked.remove(index)),
+            Some(Choice::Lost(source)) => source.take(&mut self.desk.kept),
+            None => None,
+        };
         if let Some(current) = current {
             self.desk.kept.parked.push(current);
         }
@@ -290,6 +340,12 @@ impl Composer {
             let (chat, folder, agent) = model.recipient();
             let field = self.field.read(cx);
             Parked {
+                owner: model
+                    .desk
+                    .open()
+                    .filter(|_| !model.desk.provisional(chat) && !talk::snapshot::is_view(chat))
+                    .map(|row| DraftOwner::new(row, model.desk.kept.next.get(chat))),
+                held: false,
                 chat: chat.into(),
                 first: model.desk.kept.first_for.contains_key(chat),
                 folder: folder.into(),
@@ -315,17 +371,15 @@ impl Composer {
         let model = self.model.read(cx);
         let label = model.park_label()?;
         let to = model.draft_target()?;
-        let mark = if model.parked().is_some() {
-            "undo-2"
-        } else {
-            "layers"
-        };
+        let source = model.parked();
+        let mark = if source.is_some() { "undo-2" } else { "layers" };
         Some(
             button("park-draft".into(), mark, label.get(), look)
                 .debug_selector(|| "park-draft".into())
                 .size(px(28.))
                 .on_click(cx.listener(move |composer, _, window, cx| {
-                    if composer.model.read(cx).draft_target().as_ref() == Some(&to) {
+                    let model = composer.model.read(cx);
+                    if model.draft_target().as_ref() == Some(&to) && model.parked() == source {
                         composer.park(window, cx);
                     }
                 }))
