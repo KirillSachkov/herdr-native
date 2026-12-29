@@ -4,15 +4,17 @@ The `pipeline` skill holds the order of work. Here is what this project decides.
 
 | Question | Here |
 | --- | --- |
-| Merge | Waits for the owner's «вливай» |
+| Stage | Draft: nobody works in a build yet |
+| Merge | Live: merge by itself. The [trial build](https://github.com/KirillSachkov/herdr-native/issues/9) is the one Show |
+| Goal and principles | [compass.md](compass.md) |
 | After the merge | Nothing: `master` is the working version, [nobody uses a build](#release) |
 | Delivery | Main: a task branch, rebased on fresh `origin/master`, then `git push origin HEAD:master` as a fast-forward. A rebase without conflicts keeps the review and the verification; repeat the checks when it brought code. Push a finished change once: each push cancels the CI of the one before. A commit that touches `.github/workflows` needs the login of `gh`: `git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin HEAD:master` |
 | Workplace | [One builder at a time](#workplace) |
 | Checks | [Below](#checks) |
-| CI | [Two workflows](#ci) on Linux and Windows, 15–35 minutes. Red means a fault. macOS is tested by you, before the push |
+| CI | [Two workflows](#ci) on Linux and Windows, 15–35 minutes. Red means a fault. macOS is tested by you, before the push. The merge does not wait for CI: go on, and a red run is the next task |
 | Verification | `verify-app` with [verify.md](verify.md) |
 | Tests | [testing.md](testing.md) |
-| Implementers of a spec | One at a time that builds: in the checkout, on its own branch from the integration branch, merged before the next starts. Beside it up to two whose tickets need no build, in worktrees |
+| Work of several tasks | A queue: one task, one thread, one builder, merged before the next starts. No specs with implementers here: one `target/` lets only one agent build |
 | Shared between sessions | `target/`; the two slots for heavy commands of this Mac, `agent-heavy --status`; the owner's Herdr, [never touched](../../AGENTS.md#the-owners-herdr-is-running) |
 
 ## Workplace
@@ -26,6 +28,8 @@ A build takes 25–60 GB, so there is one `target/`, in the primary checkout, an
 ## Checks
 
 `export RUSTUP_TOOLCHAIN=1.95.0`, the version of CI: another clippy finds other things. `herdr-app` needs Zig 0.16.0 on `PATH` or named in `ZIG`, the scripts need Bun.
+
+While working run only the tests of what you touch: `cargo test --locked -p <crate> <name>`. The table is for once, on the last commit before the merge; after a fix from the review repeat only what the fix touched.
 
 | Changed | Run |
 | --- | --- |
@@ -58,7 +62,7 @@ GitHub often has no free Mac and cancels such a job after 15 minutes without a s
 
 ## Routes
 
-Always full here, besides the common list:
+Full here even in a draft, besides the common list, because it can lose a chat or send it to the wrong agent:
 
 - the journal and its migrations, `crates/engine/src/journal*`: it holds a person's only copy of a chat;
 - hosts, recovery and whatever ends a process: `host*`, `kin*`, `chat*` of the engine;

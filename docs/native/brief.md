@@ -18,7 +18,7 @@ One app where a person runs many coding agents at once: opens threads, talks to 
 
 - **Sources**: `docs/guide.md`, `threads.md`, `architecture.md`, `mobile.md`, `windows.md`, `CHANGELOG.md`, `bindings.js`, the command `kit`, the skills in `herdr/agent/skills`, every agent of `src/acp/known.rs`, and the code and tests themselves, since the documents leave things out.
 - **Complete** when every module of `herdr/mods/kit/` and `src/` and every test in `tests/` has a row, or a reason why it needs none. Only the owner drops a capability.
-- **Kept fresh**: herdr-kit goes on changing. Before a stage ends, go through its commits since the one named in `parity.md` and move that name forward.
+- **Frozen at 0.24.2** (`70b9f80`), by the owner on 29.12.2026: a target that moves every day was never reached. What herdr-kit gets after it belongs to the next version, as one Issue `idea`.
 - **A row is closed** when an automatic test covers the behaviour and goes red without it, and what can be seen was checked with a mouse in a separate window or the sandbox, in the light and the dark theme.
 
 ## Quality
@@ -30,7 +30,7 @@ One app where a person runs many coding agents at once: opens threads, talks to 
 
 ## Stages
 
-Go from stage to stage without asking what comes next; a change is merged by the [settings](../agents/project-settings.md). Each ends with a commit, a push and an updated `plan.md`.
+The stages show how the work was laid out. What is done now is the queue of Issues `todo`, for the [goal](../agents/compass.md); a change is merged by the [settings](../agents/project-settings.md).
 
 1. **Baseline.** The untouched fork builds and its tests run on this Mac. What Herdr with herdr-kit costs on made-up data is measured by one command in the repository: memory, processor at rest, start, frames while a long chat scrolls. Other apps are read, not raced: the owner dropped the comparison of speed.
 2. **Research.** Read the sources of Orca, T3 Code and bb at a fixed commit, then the other strong apps of today, open and closed; find out which those are now. For each: how it talks to agents, processes and their life, what it keeps on disk and how it recovers, the feed and streaming, threads and worktrees, review of changes, remote and mobile, and what people complain about. Done when `research/` has a page per app with links to lines of code or documents, and `research/features.md` lists every capability found in any of them, with who does it best, whether we take it, and the priority.

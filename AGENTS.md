@@ -10,7 +10,7 @@ If `AGENTS.local.md` exists, read it too: where things are on this computer.
 
 | Task | Start here |
 | --- | --- |
-| Any work | [docs/native/plan.md](docs/native/plan.md) above its journal: the stage, what is proven, the next step |
+| Any work | Its Issue and [the goal and principles](docs/agents/compass.md). What is proven and known gaps: [docs/native/plan.md](docs/native/plan.md) above its journal |
 | Build, fix or change anything, merge upstream, release | The `pipeline` skill with [the settings](docs/agents/project-settings.md) |
 | Discuss or plan a change, a choice of behaviour, looks or scope | [Words and decisions](docs/agents/domain.md) |
 | Record a task or an idea, take the next one | [Issue tracker](docs/agents/issue-tracker.md). A skill names a label such as `ready-for-agent` → [its label here](docs/agents/triage-labels.md) |
@@ -46,7 +46,7 @@ Publishing a release or an installer, installing over the ordinary Herdr, writin
 
 | What changed | Where |
 | --- | --- |
-| The state of the work, the next step | `docs/native/plan.md`, in the same commit as the work |
+| What is proven, a known gap | `docs/native/plan.md` above the journal, in the same commit as the work. The next step is the Issue's |
 | A decision of the owner, with its date and reason | `docs/native/decisions.md` |
 | A choice made by an agent | the same file, section “Chosen by agents” |
 | A capability of herdr-kit is carried over, or herdr-kit got a new one | `docs/native/parity.md`, in the same commit |
