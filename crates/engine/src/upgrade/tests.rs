@@ -88,7 +88,7 @@ mod local {
                 &self.home,
                 &self.machine,
                 agent,
-                || Some(path.to_owned()),
+                || Ok(Some(path.to_owned())),
                 Words(false),
                 |prompt| Ok(confirm(prompt)),
             )

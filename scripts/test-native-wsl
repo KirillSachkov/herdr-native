@@ -24,8 +24,8 @@ OPTIONS = ["--config", 'profile.dev.package."*".opt-level=0',
 
 # Words of wsl.exe itself. Windows Server sometimes refuses commands this way
 # within part of a second and then accepts them again. A refused command has
-# not started. The engine keeps the exit code alone.
-REFUSED = ("Element not found.", "WSL exited with exit code: 0xffffffff")
+# not started. The app repeats a look after 1 s and then says it was refused.
+REFUSED = ("Element not found.", "wsl.exe did not start the command")
 
 
 class Refused(Exception):
