@@ -354,6 +354,8 @@ fn only_the_creator_receives_the_opening_even_when_the_reply_was_lost() {
     let rig = Rig::new("created", USUAL);
     let mut origin = rig.view();
     let (other, seen) = desktop(&rig);
+    // Connected late, it would take the socket meant for the window below.
+    hears(&seen, "connected", |w| (*w == Word::Here).then_some(()));
     let mut window = Window::open(&rig);
     let heard = window.heard.clone();
     let (to, line) = window.submit(Request::New {
