@@ -265,7 +265,6 @@ impl crate::Model {
             return;
         }
         let Some(folder) = edits.disk.folder.clone() else {
-            self.desk.kept.label_window_drafts(&edits);
             return;
         };
         edits.loading = Loading::Reading;
@@ -277,7 +276,6 @@ impl crate::Model {
                 match loaded {
                     Ok(loaded) => {
                         edits.restore(loaded);
-                        m.desk.kept.label_window_drafts(&edits);
                         for (_, row) in std::mem::take(&mut edits.unlisted) {
                             if m.desk.row(&row.chat).is_none()
                                 && (edits.has_separate(&row)
@@ -451,31 +449,6 @@ impl Edits {
             self.unlisted.insert(row.chat.clone(), row.clone());
             false
         }
-    }
-
-    pub(crate) fn legacy_window(&self, chat: &str) -> Option<(talk::Time, String)> {
-        let mut known = None;
-        for (window, slot) in self.windows.iter().filter(|(w, _)| w.chat == chat) {
-            let edits = slot.borrow();
-            if edits.all.is_empty() {
-                continue;
-            }
-            let folder = if window.folder.is_empty() {
-                let root = &edits.all.values().next()?.root;
-                if !edits.all.values().all(|e| e.root == *root) {
-                    return None;
-                }
-                root.clone()
-            } else {
-                window.folder.clone()
-            };
-            let owner = (window.opened, folder);
-            if known.as_ref().is_some_and(|earlier| *earlier != owner) {
-                return None;
-            }
-            known = Some(owner);
-        }
-        known
     }
 
     fn closed<'a>(
@@ -692,7 +665,6 @@ mod tests {
         let file = folder.join(format!("window-{:x}.json", Sha256::digest(key)));
         fs::write(file, br#"{"window":{"chat":"a","opened":3},"edit":{"root":"/w/shop","path":"cart.txt","text":"old","version":"one"}}"#).unwrap();
         let mut main = Edits::new(Some(folder));
-        assert_eq!(main.legacy_window("a"), Some((3, "/w/shop".into())));
         let mut other = row("a", 3);
         other.folder = "/w/site".into();
         assert!(!main.has_separate(&other));

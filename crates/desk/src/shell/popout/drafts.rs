@@ -390,27 +390,6 @@ impl Kept {
         }
     }
 
-    /// A file left by the same window tells when its thread was opened.
-    /// Without one the draft waits for the thread it names.
-    pub(crate) fn label_window_drafts(&mut self, files: &crate::files::Edits) {
-        for (chat, slot) in &mut self.window_drafts {
-            if slot.owner.is_none()
-                && let Some((opened, folder)) = files.legacy_window(chat)
-            {
-                slot.owner = Some(DraftOwner {
-                    thread: Thread {
-                        chat: chat.clone(),
-                        opened,
-                        folder,
-                    },
-                    agent: String::new(),
-                    temporary: false,
-                    version: Arc::default(),
-                });
-            }
-        }
-    }
-
     /// Older profiles did not record an owner. Names of threads are random,
     /// so such a slot belongs to the thread it is saved under.
     pub(crate) fn window_slot(&self, row: &Row) -> Option<&String> {

@@ -209,6 +209,11 @@ pub(crate) struct Windows {
 }
 
 impl Windows {
+    /// Of a separate window: the one that owns the profile.
+    pub(crate) fn main_model(&self) -> Option<WeakEntity<Model>> {
+        self.owner.as_ref().map(|owner| owner.model.clone())
+    }
+
     pub(crate) fn enable(&mut self, home: Home) {
         self.connect = Some(Rc::new(move || {
             let (send, words) = async_channel::unbounded();

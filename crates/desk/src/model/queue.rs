@@ -83,6 +83,14 @@ impl Model {
         draft: Draft,
         cx: &mut Context<Self>,
     ) {
+        // A separate window no longer saves for a thread that has closed.
+        // The main one keeps the words until the thread is opened again.
+        if self.desk.row(&chat).is_none()
+            && let Some(main) = self.windows.main_model()
+        {
+            _ = main.update(cx, |main, cx| main.queue_taken(chat, next, draft, cx));
+            return;
+        }
         // A delayed reply must never mix text or files for two providers.
         if self.draft_conflicts(&chat, &next) {
             self.desk.kept.recovered.insert(chat, (next, draft));

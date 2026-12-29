@@ -586,7 +586,6 @@ fn a_draft_without_an_owner_returns_to_the_thread_it_names() {
         }
     }))
     .unwrap();
-    kept.label_window_drafts(&crate::files::Edits::new(None));
     kept.check_draft_owner(&row);
     assert_eq!(kept.drafts[0].1.text, "main text");
     assert!(kept.parked.is_empty() && kept.draft_owners["shop"].owns(&row));

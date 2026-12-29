@@ -427,3 +427,51 @@ fn lost(case: LostCase, cx: &mut TestAppContext) {
     main.update(cx, |_, w, _| w.remove_window()).unwrap();
     cx.run_until_parked();
 }
+
+#[gpui::test]
+fn a_queue_edit_from_a_window_whose_thread_closed_waits_in_the_main_one(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let peers = Rc::new(RefCell::new(Vec::new()));
+    let model = main_model(theme(), temp.path().join("window.json"), peers.clone(), cx);
+    let main = cx.add_window(|w, cx| Shell::new(model.clone(), w, cx));
+    let mut top = VisualTestContext::from_window(main.into(), cx);
+    model.update(cx, |m, cx| m.hear(replies("a"), cx));
+    cx.run_until_parked();
+    let (peer, _view) = child_with(&model, &peers, &mut top, cx, replies("a"));
+    let message = talk::Message {
+        id: "q".into(),
+        text: "review this".into(),
+        files: vec!["/work/shop/tea.md".into()],
+        ..Default::default()
+    };
+    window(&model, "a", cx)
+        .update(cx, |s, _, cx| {
+            s.model.update(cx, |m, cx| m.unqueue(&message, true, cx))
+        })
+        .unwrap();
+    let to = peer
+        .commands
+        .borrow()
+        .iter()
+        .position(|r| matches!(r, Request::EditQueue { .. }))
+        .unwrap() as u64
+        + 1;
+    let closed = Word::News(News::Rows {
+        revision: [0, 1],
+        rows: vec![],
+        gone: vec!["a".into()],
+    });
+    // One batch: the list overtakes the reply before any window goes.
+    peer.tx.try_send(closed).unwrap();
+    peer.tx
+        .try_send(Word::News(News::Reply { to, error: None }))
+        .unwrap();
+    cx.run_until_parked();
+    model.read_with(cx, |m, _| {
+        let draft = m.desk.draft_for("a").unwrap();
+        assert_eq!(draft.text, "review this");
+        assert_eq!(draft.files, ["/work/shop/tea.md"]);
+    });
+    main.update(cx, |_, w, _| w.remove_window()).unwrap();
+    cx.run_until_parked();
+}
