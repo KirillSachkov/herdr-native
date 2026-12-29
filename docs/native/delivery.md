@@ -1,6 +1,6 @@
 # Nine tickets for Herdr Native
 
-Evidence and acceptance cases. The scope and the order of work are in [the goal](../agents/compass.md) and the Issues, where they differ from this page.
+[Issues](https://github.com/KirillSachkov/herdr-native/issues) hold scope, status and order. This page keeps sources, evidence and acceptance cases.
 
 The unit of delivery is a working user flow. [Parity](parity.md) keeps the detailed Kit cases and test names. [Features](research/features.md) records the additions from other applications. A ticket can need both implementation and verification.
 
@@ -8,30 +8,16 @@ Read [Orca](research/orca.md) for session recovery in [#1](#agents), [bb](resear
 
 ## Delivery by ticket
 
-This table keeps the evidence of 29.12.2026. The state of a ticket is the label of its Issue. Each link under Work gives the scope, sources and acceptance criteria.
-
-| Ticket | Work | Verified here | Still to check |
-| --- | --- | --- | --- |
-| [#1](https://github.com/KirillSachkov/herdr-native/issues/1) | [Agents, sessions and kit commands](#agents) | 16 profiles with stand-ins, concurrent clients, crash recovery, shared Codex startup and manual limit resets | Account-specific logins and a real redemption remain outside the test profile |
-| [#2](https://github.com/KirillSachkov/herdr-native/issues/2) | [Navigation, settings and accessibility](#window) | Both themes, 300% zoom, bilingual search, project settings, platform actions and GNOME Orca announcements | VoiceOver, NVDA and third-party panels |
-| [#3](https://github.com/KirillSachkov/herdr-native/issues/3) | [Phone and remote projects](#remote) | Reconnection, isolated SSH, desktop colours, camera fixture, installed Linux app and offline launch | Phone installation, physical camera, safe areas and a deployed server |
-| [#4](https://github.com/KirillSachkov/herdr-native/issues/4) | [Files, HTML and video](#pages) | WebKit, Chromium on Linux and Windows, local movies and large documents | Check preferred files and the installed codecs |
-| [#5](https://github.com/KirillSachkov/herdr-native/issues/5) | [Windows and WSL](#windows) | GPUI and agents on x64 and ARM64, WSL1 files, clipboard, Explorer and hidden launches | ARM64 PowerShell, Explorer from WSL and Windows 10 |
-| [#6](https://github.com/KirillSachkov/herdr-native/issues/6) | [Performance and diagnostics](#performance) | 1,000 sessions, 20 projects, streaming, search, frame costs and diagnostic exports | Recheck the final build against the same budgets |
-| [#7](https://github.com/KirillSachkov/herdr-native/issues/7) | [Acting on several conversations](#conversations) | Two conversations, inbox, questions, delayed sends and multiple windows | Recheck the combined build with long history |
-| [#8](https://github.com/KirillSachkov/herdr-native/issues/8) | [Review and restore by turn](#review) | Turn diffs, conflicts, restore, undo and a separate thread with earlier files | Check the review flow on a disposable working tree |
-| [#9](https://github.com/KirillSachkov/herdr-native/issues/9) | [Updates and the separate trial](#trial) | Local installation, rollback, imported history, file, shell, panel and draft after restart | Run a fresh isolated build. A public download needs separate approval |
-
-Work on 1–4 can overlap. Use the same engine and page contracts in 5. Measure each change and complete the combined workload in 6. Kit behaviour comes first. For additions in 7–8, finish priority 2 before priority 3. Rehearse 9 on a checked revision and repeat for delivery. Keep unresolved device and publication checks visible.
+[Agents, sessions and kit commands](#agents) · [Navigation, settings and accessibility](#window) · [Phone and remote projects](#remote) · [Files, HTML and video](#pages) · [Windows and WSL](#windows) · [Performance and diagnostics](#performance) · [Acting on several conversations](#conversations) · [Review and restore by turn](#review) · [Updates and the separate trial](#trial)
 
 ## Baseline
 
-28.12.2026, [Native ba0792f](https://github.com/KirillSachkov/herdr-native/commit/ba0792f06ab6d71c2cda75fbd5b9909f0f6e92e0) and [Kit 0.22.1](https://github.com/KirillSachkov/herdr-kit/tree/2979811fe7797f4e63174f184c707c1cb63850b3). The 32 commits since Kit 0.14.0 include mobile pictures and pairing, live file previews, history navigation, context and slash commands. The ledger at this baseline has 1,197 verified behaviours, 310 partially implemented or awaiting evidence and 35 without a test here. These are test cases. The ticket table groups them by user task.
+28.12.2026, [Native ba0792f](https://github.com/KirillSachkov/herdr-native/commit/ba0792f06ab6d71c2cda75fbd5b9909f0f6e92e0) and [Kit 0.22.1](https://github.com/KirillSachkov/herdr-kit/tree/2979811fe7797f4e63174f184c707c1cb63850b3). The 32 commits since Kit 0.14.0 include mobile pictures and pairing, live file previews, history navigation, context and slash commands. The ledger at this baseline has 1,197 verified behaviours, 310 partially implemented or awaiting evidence and 35 without a test here. These are test cases. The ticket sections group them by user task.
 
 | What runs | Evidence at the baseline | What the evidence leaves open |
 | --- | --- | --- |
 | Rust engine, journal, recovery, agents and child threads | Stand-ins for all 16 profiles. Claude Code and Codex each ran live in stage 4. Queue, questions, agent changes and handoff have regression tests | Concurrent watches failed in [Linux CI](https://github.com/KirillSachkov/herdr-native/actions/runs/52229026226). A stand-in cannot prove a current provider login |
-| GPUI conversations, files, diffs, terminal, keys and optional panels | Light and dark window tests, real isolated Core shells, 762 app tests and release budgets in the [journal](plan.md#journal) | Large zoom, desktop accessibility clients, panel workflows and device-specific controls |
+| GPUI conversations, files, diffs, terminal, keys and optional panels | Light and dark window tests, real isolated Core shells, 762 app tests and release budgets in the [journal](plan-archive.md#journal) | Large zoom, desktop accessibility clients, panel workflows and device-specific controls |
 | WebKit on Mac, companion and updater | Local pages, simulated camera in the companion, local upgrade and rollback | Linux and Windows pages, physical phone, signed public download and native Windows runtime |
 
 **Source update of 28.12.2026** – [Kit 0.23.0](https://github.com/KirillSachkov/herdr-kit/tree/89fb043aebce6fcac42a947766b7d8710bc76cc5) changes how runs of steps collapse, keeps failed retries reachable, separates commands from output and preserves reading position across streaming and navigation. The [0.23.1 revision](https://github.com/KirillSachkov/herdr-kit/tree/3fad4fe8c2d7274e0f1caa80c0284ab5d9396ae5) supersedes the summary of failures. Open the group to see failed steps. Errors that stop the agent remain visible. Both revisions and the 0.22.2 tail fixes are covered by #7. The [0.23.2 companion](https://github.com/KirillSachkov/herdr-kit/tree/98207c2e2170d1381e7454fcb961d9475448f9ed) extends the same rule to the phone in #3. A separately hosted older companion keeps its own presentation until updated. [Kit 0.23.3](https://github.com/KirillSachkov/herdr-kit/tree/a8d7775) guards against interrupted JavaScript callbacks. Native has a private reader per connection and a synchronous GPUI row. The same visible recovery is covered by #1 and #7.
@@ -50,7 +36,7 @@ The [0.24.1 change](https://github.com/KirillSachkov/herdr-kit/compare/c8e3ab5..
 
 ### Checks across components
 
-The [comparison](research/features.md) selects 81 capabilities in priorities 1–3. The nine tickets above include them. These checks cover cases where each component can pass on its own.
+The [comparison](research/features.md) selects 81 capabilities in priorities 1–3. The nine tickets include them. These checks cover cases where each component can pass on its own.
 
 | Ticket | What to reproduce | Pass condition |
 | --- | --- | --- |
@@ -63,6 +49,11 @@ The [comparison](research/features.md) selects 81 capabilities in priorities 1�
 
 ## Agents
 
+[#1](https://github.com/KirillSachkov/herdr-native/issues/1) · Agents, sessions and kit commands (29.12.2026)
+
+- Verified – 16 profiles with stand-ins, concurrent clients, crash recovery, shared Codex startup and manual limit resets.
+- Outside that check – Account-specific logins and a real redemption remain outside the test profile.
+
 **1 · AG, BG, CH, EN, KI, LI, PC, SW.** The current host isolates each agent. Reconcile ownership before resuming, as in [Orca](https://github.com/stablyai/orca/blob/e7cfc802078d93036a51f4c7a35922b5e760a93f/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-restart-reconcile.ts#L1-L43). Check the shared Codex lifecycle against Kit `src/codex.rs`, including leaving one thread while another streams. Exercise credentials with stand-ins, commands with spaces, file selection, limits and failure messages. Verify two subscribers with interleaved snapshots, deltas, late replies and a restart. No action may reach the wrong session or run twice.
 
 The profile tests now pin launch, login, resume, advertised access and compaction for each of the fourteen ACP adapters. A preferred program can disappear, leave an unknown ID in an older chat and return. Installation stays a separate choice and an intervening refresh returns the keyboard to Back. Local fixtures cover both OpenCode configuration formats and inherited Copilot settings. These checks use stand-ins and do not authenticate to providers.
@@ -72,6 +63,11 @@ The fork shares history and limit reads. A [shared Codex server](architecture.md
 [Kit 0.24.0](https://github.com/KirillSachkov/herdr-kit/tree/c8e3ab5e756827ae6fbc82dcdd583a6bdc908a5d) adds compact limits, seven daily bars per agent and [manual resets](architecture.md#manual-plan-resets). Open Limits from the sidebar. Refresh and the 0% switch only ask for data. Claude opens its usage page on request. Codex shows the reported balance. A count without an account or credit identifier is read-only. Using a reset requires a fresh confirmation. A stale confirmation does nothing. Two simultaneous confirmations, a lost response and a crash after a charge were tested with a stand-in. Real balances remain untouched.
 
 ## Window
+
+[#2](https://github.com/KirillSachkov/herdr-native/issues/2) · Navigation, settings and accessibility (29.12.2026)
+
+- Verified – Both themes, 300% zoom, bilingual search, project settings, platform actions and GNOME Orca announcements.
+- Outside that check – VoiceOver, NVDA and third-party panels.
 
 **2 · TH, SE, PR, LO, FO, MO, KE, LA, TB, TE, NO.** Apply project edits in order through stale replies and reconnects. Bound search on first open, keep every imported conversation reachable and allow the last item in a short window at high zoom. Check panel motion against Kit `chat.js`, terminal-only projects and keyboard and AccessKit actions for every setting. Click through both themes with and without the three independent tools. Confirm that focus, scroll, the active thread and its draft survive switching tabs.
 
@@ -89,6 +85,11 @@ The Linux test window now accepts text and opens Settings through a real AT-SPI 
 
 ## Remote
 
+[#3](https://github.com/KirillSachkov/herdr-native/issues/3) · Phone and remote projects (29.12.2026)
+
+- Verified – Reconnection, isolated SSH, desktop colours, camera fixture, installed Linux app and offline launch.
+- Outside that check – Phone installation, physical camera, safe areas and a deployed server.
+
 **3 · MB and remote projects.** Compare Kit `mobile/{computer,server,tunnel}.js` with `engine/src/phone`. Keep paired connections and older local preview, key-file and tunnel paths separate from the daily profile. Check late model catalogues, duplicate computers, slow readers, idle connections and reconnects with two clients on loopback. Route a remote command, file, search and diff by machine as well as path. Use identical paths on two test machines and disconnect during a request. No fallback to a local write. Record physical camera, installed phone and TLS checks separately.
 
 The Xvfb test caught a missed change when a custom palette was edited without switching themes. Native profile changes now reach the phone theme stream on Linux, including an atomic save. A partially written theme keeps the previous colours. On Mac, changing the appearance of a single hidden window twice per theme reached the same phone palette stream. Simulated phone insets exposed a gallery button reaching 33 px past the usable area in landscape and a spinner left running under Reduce Motion. Both corrections are in the served stylesheet. A second test on Linux changes GNOME Settings in an isolated dconf database. Both desktop portal signals, the GPUI pixel and the outgoing palette changed in 33–66 ms on Xvfb. This measures the desktop path, before network delivery. A client that skipped releases could also open a stale page without network access. The served worker now asks for its own cache only. Chromium loaded the current shell after the local server stopped, with two older versions and a separate application cached at the same origin. A separate [installation test](../../scripts/test-native-phone-app) installed the companion in Chromium 156 on Linux, selected Open as window and verified the desktop launcher, application icon and new window. Two cold starts with the preview stopped restored the last theme, loaded both icons and accepted a mouse change of theme. This checks desktop installation only. The [simulator check](../../scripts/test-native-phone-ios) uses a fresh iPhone, the actual Native preview, a pinned companion, and a local test-only observer in the served app.js. It requires taps and changes of appearance independently in Safari and the installed site, checks the gallery in landscape under Reduce Motion and waits for a new page after loss of access to the shell. The observer passed in installed Chromium with a 393 × 852 viewport and with a 393 × 793 viewport below a simulated status bar on the same screen. Physical home-screen installation and system insets remain unverified.
@@ -97,11 +98,21 @@ The Xvfb test caught a missed change when a custom palette was edited without sw
 
 ## Pages
 
+[#4](https://github.com/KirillSachkov/herdr-native/issues/4) · Files, HTML and video (29.12.2026)
+
+- Verified – WebKit, Chromium on Linux and Windows, local movies and large documents.
+- Outside that check – Check preferred files and the installed codecs.
+
 **4 · FI, CG, VI, PE-32–34, WI-15.** Keep WebKit on Mac. Feed GPUI from an isolated installed Chromium on Linux and Windows for local HTML and video. Compare Kit `src/web.rs` and `page.js`. Bound browser work and merge adjacent moves and wheel input without crossing a press or key. Verify zoom, focus, editing, controls, links and clipboard, switching to source, hiding, reloading and closing. A missing or stalled browser leaves a usable panel with retry and an external-open action. Test the document root boundary and profile cleanup. Quit while a confirmation is open. Repeat immediately after closing the last page and while a replacement is opening. A normal quit should remove its private profiles in all three cases. The [shutdown wait](architecture.md#beside-the-conversation) is bounded.
 
 An isolated installed browser now passes the actual pipe, input, video, clipboard and profile cleanup tests on Linux and [Windows Server 2022](https://github.com/KirillSachkov/herdr-native/actions/runs/52254797896/job/161594266753). The Windows run used Chrome 159. The macOS default remains WebKit. Both backends now handle live HTM and XHTML, in-page choices and a copy button. Cut and copy to the general Mac pasteboard passed on a [disposable hosted Mac](https://github.com/KirillSachkov/herdr-native/actions/runs/52263999319/job/161624518711). A rejected video gets [one local conversion](architecture.md#switching-between-previews) before the frame fallback.
 
 ## Windows
+
+[#5](https://github.com/KirillSachkov/herdr-native/issues/5) · Windows and WSL (29.12.2026)
+
+- Verified – GPUI and agents on x64 and ARM64, WSL1 files, clipboard, Explorer and hidden launches.
+- Outside that check – ARM64 PowerShell, Explorer from WSL and Windows 10.
 
 **5 · WI except WI-15.** Replace Unix assumptions in client transport, process ownership and update layout. Follow Kit `docs/windows.md`, `src/kin_windows.rs` and `src/windows.rs`. Check paths with both separators, shares, Unicode and spaces, PowerShell, WSL image transfer, installed executables, shortcuts and opening the selected file. Distinguish x64 and ARM64 compilation from a running Native build. Verify no extra console, orphaned jobs or replacement of a busy executable on update and rollback.
 
@@ -110,6 +121,11 @@ The Windows run also checks a conflicting WSL profile before entering a distribu
 [Windows 11 ARM64](https://github.com/KirillSachkov/herdr-native/actions/runs/52319198761/job/161809269785) ran the desktop and engine in both themes. Four UI Automation cases, native clipboard, package installation and rollback passed. The two simultaneous Windows PowerShell tests stopped at their deadlines. CI now measures that shell first and requires both exact tests to pass one at a time, [120 s each](decisions.md). An empty test run now fails the check. Windows 10 and a physical desktop remain unverified.
 
 ## Performance
+
+[#6](https://github.com/KirillSachkov/herdr-native/issues/6) · Performance and diagnostics (29.12.2026)
+
+- Verified – 1,000 sessions, 20 projects, streaming, search, frame costs and diagnostic exports.
+- Outside that check – Recheck the final build against the same budgets.
 
 **6 · DG and remaining PE.** Exercise 1,000 sessions, 20 projects and a 4,000-item conversation in a disposable home. Measure idle and busy agent trees, per-component stalls, memory, disk, search and rendering. Include a repeatable comparison of recorded transitions for blank frames, jumps and reversals. Verify with a deliberate regression and a clean run. Keep [budgets](architecture.md#budgets) unchanged. Record command, machine, build and results.
 
@@ -120,6 +136,11 @@ While an answer streams, scroll in both directions. Change sidebar labels and pi
 [Storage](architecture.md#storage-in-settings) measures the profile on request. Deletion requires confirmation and only applies to known stale previews or a downloaded update that is still unqueued. Tests cover a new view of a file after confirmation, concurrent conversion, linked directories, a changed ZIP and preserving rollback.
 
 ## Conversations
+
+[#7](https://github.com/KirillSachkov/herdr-native/issues/7) · Acting on several conversations (29.12.2026)
+
+- Verified – Two conversations, inbox, questions, delayed sends and multiple windows.
+- Outside that check – Recheck the combined build with long history.
 
 **7 · CF, CO, QU, QP and accepted additions to Agents, Composer, Feed, Threads and The app.** Search and outline already navigate unloaded history. Bring questions and replies together, show what blocks a queued message and resume interrupted work explicitly. Keep drafts and permissions independent across two visible conversations. Group child notices without losing a failure, following [bb](https://github.com/get-bb/bb/blob/12ebafd436d09bcdb1e5c3643d3ae234ddcde06a/apps/server/src/services/threads/child-thread-notifications.ts#L95-L119). Verify stale responses, side questions, paste, quotes, history, agent configuration and notice controls. Use the priority 3 rows for follow-on composing, multi-thread, settings and agent controls.
 
@@ -179,6 +200,11 @@ An agent can have its own executable, literal arguments, environment variable na
 
 ## Review
 
+[#8](https://github.com/KirillSachkov/herdr-native/issues/8) · Review and restore by turn (29.12.2026)
+
+- Verified – Turn diffs, conflicts, restore, undo and a separate thread with earlier files.
+- Outside that check – Check the review flow on a disposable working tree.
+
 **8 · WT and accepted file, project, workspace and review additions.** Preserve the tested diff and comment flows. Capture each turn independently of the visible reply, as in [T3 Code](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/apps/server/src/orchestration-v2/CheckpointCaptureService.ts#L24-L63). Offer per-turn changes, search and viewed marks. Preview restore, protect later edits, keep the index and branch untouched and retain a way back. Check renamed and large files, conflicts, failed captures, worktree setup and restore, project commands and review after a restart.
 
 Project actions, explicit file preparation and putting a linked checkout away and back passed both window themes and a real isolated Core. Archiving preserves the full directory on the same volume, including ignored files. It does not reclaim disk space. The [turn history](architecture.md#changes-by-turn) also works without archiving. Search reads unopened files, a viewed mark follows the exact version, and restore and undo both require a fresh preview. Checks covered a queued turn, a crash while the chat was hidden, a dirty index, a later edit, a different branch and a draft in Files. A partial or overlapping capture cannot be restored.
@@ -193,6 +219,11 @@ Open with keeps the system picker. An optional [preferred editor](architecture.m
 
 ## Trial
 
+[#9](https://github.com/KirillSachkov/herdr-native/issues/9) · Updates and the separate trial (29.12.2026)
+
+- Verified – Local installation, rollback, imported history, file, shell, panel and draft after restart.
+- Outside that check – Run a fresh isolated build. A public download needs separate approval.
+
 **9 · UP and integrated delivery.** Follow [updates](updates.md) and [the trial procedure](architecture.md#temporary-mac-trial-with-local-agents). Test update and rollback beside live stand-ins. Run the separate Mac build with imported settings, projects, optional panels and a local read-only copy of history. Check search, a fresh thread, files, split terminals, panel switching and reopening. Keep credentials, running sessions and the daily application untouched. Public release and installation require separate approval.
 
 The [read-only copy](architecture.md#temporary-mac-trial-with-local-agents) preserves displayed text across changes of the Codex record format. A rollback in the source removes the withdrawn turns from the copy. A second real turn with the same words stays visible. A rollout ID must never put one conversation under another. Check ordinary, archived, compressed, ambiguous and truncated records with synthetic transcripts.
@@ -205,4 +236,4 @@ Local packages passed upgrade, rollback and reinstallation on macOS and Linux AR
 
 ## Evidence
 
-Every changed behaviour needs a regression test. Visible changes also need mouse checks in light and dark windows. Record test names in parity and runs in the journal. Run `scripts/check-native --fix`, `agent-heavy -- scripts/check-native --cost`, affected integrated checks and both CI workflows for the delivered commit. A cancelled runner, cross-build or simulation leaves the corresponding live check open. Recheck Kit before finishing. Items marked `ask` or `no` in the feature comparison stay outside these tickets unless the owner changes their scope.
+Every changed behaviour needs a regression test. Visible changes also need mouse checks in light and dark windows. Record test names in parity and results on the Issue. Follow the [project checks](../agents/project-settings.md#checks). A cancelled runner, cross-build or simulation leaves the corresponding live check open. Recheck Kit before finishing. Items marked `ask` or `no` in the feature comparison stay outside these tickets unless the owner changes their scope.

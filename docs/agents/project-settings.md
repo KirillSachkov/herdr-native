@@ -11,7 +11,7 @@ The `pipeline` skill holds the order of work. Here is what this project decides.
 | Delivery | Main: a task branch, rebased on fresh `origin/master`, then `git push origin HEAD:master` as a fast-forward. A rebase without conflicts keeps the review and the verification; repeat the checks when it brought code. Push a finished change once: each push cancels the CI of the one before. A commit that touches `.github/workflows` needs the login of `gh`: `git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin HEAD:master` |
 | Workplace | [One builder at a time](#workplace) |
 | Checks | [Below](#checks) |
-| CI | [Two workflows](#ci) on Linux and Windows, 15–35 minutes. Red means a fault. macOS is tested by you, before the push. The merge does not wait for CI, the Issue does: let the end of the run wake you, close on green, repair a red one at once |
+| CI | [Close on green `native`](#ci) after the push. Full `ci` runs overnight or by hand |
 | Verification | `verify-app` with [verify.md](verify.md) |
 | Tests | [testing.md](testing.md) |
 | Work of several tasks | A queue: one task, one thread, one builder, merged before the next starts. No specs with implementers here: one `target/` lets only one agent build |
@@ -41,19 +41,32 @@ While working run only the tests of what you touch: `cargo test --locked -p <cra
 | Phone, SSH, WSL, Windows | Also the script of [testing.md](testing.md) that covers it. What only CI can run is judged there |
 | `bench/window` | `scripts/test-native-window --self-test` |
 | Dependencies | Also `bun scripts/notices.ts`, which needs `cargo-about` 0.9.3, and commit `THIRD-PARTY-NOTICES` |
+| Workflows | `actionlint .github/workflows/*.yml` (compare existing diagnostics with the base) and exercise changed conditions |
 | Only text | `git diff --check` |
 
 ## CI
 
-`native` holds our crates, `ci` the app this fork grew from. A push that changes only `docs/native/` or `AGENTS.md` starts neither.
+Every push to `master` starts `native` on Linux and Windows. Check macOS locally before pushing when the change needs it.
+After delivery, **close the Issue when `native` succeeds for the pushed commit**. Include the run in the result.
+Wait also for any manual checks required to prove that Issue. The scheduled `ci` never holds an Issue open.
+The [trial](https://github.com/KirillSachkov/herdr-native/issues/9) still waits for the owner.
 
 ```sh
-for w in native ci; do gh run list --workflow $w.yml --event push --commit "$(git rev-parse HEAD)" --json databaseId,status,conclusion; done
+gh run list --workflow native.yml --event push --commit "$(git rev-parse HEAD)" --json databaseId,status,conclusion
+gh run watch <id> --exit-status
 ```
 
-A run is one answer. **Red means a fault**, in the code or in the check: find it with `gh run view <id> --log-failed` and repair it before anything else lands. A test leaves only with the reason why nobody needs it. `cancelled` means that a newer push took its place: follow that one.
+If cancelled by a newer push, verify the newer head contains the change and follow its run.
+A missing run or a cancellation alone proves nothing.
 
-The Mac jobs start by hand, before a release and when a change touches what only they show: the package on Intel, the phone simulator, the hidden window and the clipboard of a clean macOS. A push waits for neither.
+At 00:17 UTC `ci` checks the whole app on Linux and Windows if `master` changed since the previous completed night run.
+The first night runs in full. To run it immediately even on an unchanged branch, use `gh workflow run ci.yml --ref master`.
+
+**Red means a fault.** Inspect `gh run view <id> --log-failed` and repair the fault before the next change lands.
+A failed night run opens a separate `todo` Issue. Keep the affected area out of releases until explained.
+A test leaves only with the reason why nobody needs it.
+
+The Mac jobs start by hand, before a release and when a change touches what only they show: the package on Intel, the phone simulator, the hidden window and the clipboard of a clean macOS. Routine pushes need neither.
 
 ```sh
 for w in native ci; do gh workflow run $w.yml --ref <branch> -f mac=true; done

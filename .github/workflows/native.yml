@@ -11,7 +11,6 @@ run-name: ${{ inputs.mac && 'Mac by hand' || '' }}
 on:
   push:
     branches: [master]
-    paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
   workflow_dispatch:
     inputs:

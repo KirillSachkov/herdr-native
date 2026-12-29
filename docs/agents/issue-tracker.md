@@ -21,8 +21,8 @@ A task or an idea is an Issue of this repository. One label says where it stands
 Other labels, like `bug`, say what kind of task it is and stay beside these.
 <!-- /tasks -->
 
-- An Issue to build has the heading «Что должно работать»: results a user can see or repeat, one per line. The review and the verification judge the change by them. In the nine tickets of [delivery.md](../native/delivery.md) this list is under «Приёмка». A new request is an Issue of its own even in the area of one of them, and names that ticket.
-- An Issue closes with the delivery of its change, by the merge of its PR, without a PR by hand after the push with the result. Ready work that waits for «вливай» is `waiting`; a remark after the delivery is a new Issue.
+- An Issue to build has the heading «Что должно работать»: results a user can see or repeat, one per line. The review and the verification judge the change by them. For Issues 1–9 see «Приёмка» and the [supporting evidence](../native/delivery.md). A new request is an Issue of its own even in the area of one of them, and names that ticket.
+- Close a delivered Issue by the [project CI rule](project-settings.md#ci), with the result in a comment. Ready work that waits for «вливай» is `waiting`; a remark after the delivery is a new Issue.
 - An assignment to build is the owner's word to file its Issue. Work split by `to-tickets` files its tickets the same way.
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.

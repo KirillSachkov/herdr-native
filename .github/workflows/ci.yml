@@ -1,17 +1,11 @@
-# Build and test every supported platform; release.yml handles packaging.
-#
-# Rust caches use one pinned toolchain and only master saves, so PR
-# caches can't evict the ones everybody restores. setup-zig caches separately.
+# herdr-native: check the whole app nightly after changes, or by hand.
+# Only master saves Rust caches. setup-zig caches separately.
 name: ci
 run-name: ${{ inputs.mac && 'Mac by hand' || '' }} # herdr-native: empty keeps the usual name
 
 on:
-  push:
-    branches: [master]
-    # herdr-native: documents of this fork change far more often than its code.
-    paths-ignore: ["docs/native/**", "AGENTS.md"]
-  # No paths-ignore here: CI is required to merge, so every PR needs it.
-  pull_request:
+  schedule:
+    - cron: '17 0 * * *' # 03:17 Moscow
   # herdr-native: the Mac starts by hand, GitHub often has none free and then
   # cancels the job: gh workflow run ci.yml -f mac=true
   workflow_dispatch:
@@ -23,11 +17,10 @@ on:
 permissions:
   contents: read
 
-# A newer push cancels older runs, on a PR and on master: PRs were tested
-# before merging, so only master's newest commit needs a run.
+# Manual runs do not interrupt the night run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}${{ inputs.mac && '-mac' || '' }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.mac || false }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 env:
   RUST_TOOLCHAIN: 1.95.0
@@ -38,10 +31,33 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "1"
   # Incremental state only bloats a cache: CI builds each commit once.
   CARGO_INCREMENTAL: "0"
-  SAVE_CACHES: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.mac) }}
+  SAVE_CACHES: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'schedule' || inputs.mac) }}
 
 jobs:
+  # herdr-native: compare heads, so a delayed schedule or an old commit
+  # pushed today cannot leave a gap between two 24-hour windows.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=schedule&status=completed&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty')
+            if [[ "$previous" == "$GITHUB_SHA" ]]; then run=false; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   dependencies:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -63,6 +79,8 @@ jobs:
           rust-version: ${{ env.RUST_TOOLCHAIN }}
 
   platform-tests:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -222,7 +240,7 @@ jobs:
             -- --color never --exact "$case_name" | tee "$RUNNER_TEMP/explorer-item.log"
           grep -Fq "test $case_name ... ok" "$RUNNER_TEMP/explorer-item.log"
       - name: Check for an isolated Windows desktop
-        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && runner.arch == 'X64' && github.event_name == 'push'
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && runner.arch == 'X64'
         id: desktop
         shell: pwsh
         run: ./scripts/test-native-windows.ps1 -CheckHostedDesktop
@@ -245,7 +263,7 @@ jobs:
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             --test native_clipboard
       # herdr-native: the dark theme only when drawing changed since the last
-      # green push. The push before may have been cancelled or red.
+      # green night run. Manual Mac runs cover only one platform.
       - name: Read and invoke the hidden native window
         if: runner.environment == 'github-hosted' && (runner.os == 'macOS' || runner.os == 'Windows')
         timeout-minutes: 5
@@ -253,7 +271,7 @@ jobs:
           HERDR_NATIVE_AX_TEST: '1'
           GH_TOKEN: ${{ github.token }}
         run: |
-          green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=master&event=push&status=success&per_page=1" \
+          green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=master&event=schedule&status=success&per_page=1" \
             --jq '.workflow_runs[0].head_sha // empty') || green=
           [ -z "$green" ] || git fetch --quiet --depth=1 origin "$green" || true
           scripts/drawing-changed "$green" || export HERDR_NATIVE_AX_THEMES=light
@@ -263,7 +281,7 @@ jobs:
             --config 'profile.dev.package.herdr-shell.opt-level=0' \
             --test system_access
       - name: Install, update and roll back two local Native packages
-        if: github.event_name == 'push' && runner.environment == 'github-hosted' && (runner.os == 'Linux' || runner.os == 'Windows')
+        if: runner.environment == 'github-hosted' && (runner.os == 'Linux' || runner.os == 'Windows')
         timeout-minutes: 10
         run: |
           # Reuse the platform build. The two test manifests and offline
@@ -283,14 +301,14 @@ jobs:
           "$python" -B scripts/test-native-updates --built target/debug
       # herdr-native: exercise desktop import and restart in an isolated home.
       - name: Import, open and restart a separate Native profile in both themes
-        if: github.event_name == 'push' && runner.environment == 'github-hosted' && runner.os == 'Linux'
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
         timeout-minutes: 10
         run: scripts/test-native-terminal --desktop --no-opt
       - name: Windows clipboard, files and agent in a disposable WSL1 guest
         if: >-
           !cancelled() && steps.desktop_build.outcome == 'success' &&
           runner.os == 'Windows' && runner.environment == 'github-hosted' &&
-          runner.arch == 'X64' && github.event_name == 'push'
+          runner.arch == 'X64'
         # herdr-native: also verify Explorer selection when the shell is available.
         timeout-minutes: 14
         env:
@@ -380,9 +398,32 @@ jobs:
 
   # Keep the required check name stable while requiring every platform and the dependency check.
   test:
-    needs: [platform-tests, dependencies]
+    needs: [changes, platform-tests, dependencies]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      issues: write
     steps:
-      - run: '[ "${{ needs.platform-tests.result }}" = success ] && [ "${{ needs.dependencies.result }}" = success ]'
+      - name: Require both checks unless master was unchanged
+        run: |
+          [[ "${{ needs.changes.result }}" == success ]]
+          case "${{ needs.changes.outputs.run }}" in
+            true) expected=success ;;
+            false) expected=skipped ;;
+            *) exit 1 ;;
+          esac
+          [[ "${{ needs.platform-tests.result }}" == "$expected" ]]
+          [[ "${{ needs.dependencies.result }}" == "$expected" ]]
+      - name: Report a failed night run
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" --label todo \
+            --title "Исправить ночную проверку ci на ${GITHUB_SHA:0:8}" \
+            --body "Разобрать [сбой]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) до выпуска затронутой части.
+
+          ## Что должно работать
+
+          - [ ] Причина устранена, повторная проверка ci проходит."
