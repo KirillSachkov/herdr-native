@@ -415,14 +415,14 @@ pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
 /// Only OpenCode needs a version check before initialize. Its permission
 /// setting has a different name and format starting in version 2.
 fn opencode_version(program: &crate::programs::Executable) -> Result<String, NoStart> {
-    let fail =
-        || NoStart::Other("Could not determine OpenCode version for permission rules".into());
+    const FAIL: &str = "Could not determine OpenCode version for permission rules";
+    let fail = || NoStart::Other(FAIL.into());
     let mut command = crate::wsl::command(configured(program)?, None)
         .map_err(|why| NoStart::Other(why.to_string()))?;
     command.arg("--version");
     if client::wsl::current().is_some() {
         let said = client::wsl::ask(&mut command, Duration::from_secs(5))
-            .map_err(|why| NoStart::Other(format!("{why:#}")))?;
+            .map_err(|why| NoStart::Other(format!("{FAIL}: {why:#}")))?;
         return version_in(&said).ok_or_else(fail);
     }
     let mut child = kin::spawn(
