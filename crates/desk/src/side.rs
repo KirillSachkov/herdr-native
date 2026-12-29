@@ -999,24 +999,31 @@ impl Side {
             }
             if idle || console {
                 let of = chat.clone();
-                let cross = self.small(
-                    if console {
-                        "close-console".into()
-                    } else {
-                        format!("close-{chat}")
-                    },
-                    "x",
-                    tr::CLOSE.get(),
-                    look,
-                    cx,
-                    move |model, cx| {
+                // A redraw between mouse down and up must not hand the
+                // pressed state to a different opening with the same id.
+                let expected = model.target_opening(&chat);
+                let cross = self
+                    .small(
                         if console {
-                            cx.emit(Happened::EndConsole(of.clone()))
+                            "close-console".into()
                         } else {
-                            model.close(&of, cx)
-                        }
-                    },
-                );
+                            format!("close-{chat}-{expected:?}")
+                        },
+                        "x",
+                        tr::CLOSE.get(),
+                        look,
+                        cx,
+                        move |model, cx| {
+                            if console {
+                                cx.emit(Happened::EndConsole(of.clone()))
+                            } else if model.target_opening(&of) == expected {
+                                model.close(&of, cx)
+                            }
+                        },
+                    )
+                    .when(!console, |button| {
+                        button.debug_selector(|| format!("close-{chat}"))
+                    });
                 end.push(cross.into_any_element());
             }
         } else if kind == Kind::Card || kind == Kind::Line && state.is_none() {
@@ -2033,7 +2040,11 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
         let mut lines = vec![
             pin,
             line(tr::COPY_PATH.get(), Do::Clipboard(row.folder.clone())).with("copy"),
-            line(tr::CLOSE.get(), Do::Close(menu_of.to_owned())).with("x"),
+            line(
+                tr::CLOSE.get(),
+                Do::Close(menu_of.to_owned(), model.target_opening(menu_of)),
+            )
+            .with("x"),
         ];
         if model.desk.kept.imported.contains_key(menu_of) {
             lines.remove(1);
@@ -2119,7 +2130,10 @@ pub(crate) fn thread_actions(model: &Model, menu_of: &str) -> Vec<menu::Line> {
     lines.extend(export);
     if idle {
         lines.push(menu::Line::Rule);
-        let close = line(tr::CLOSE.get(), Do::Close(menu_of.to_owned()));
+        let close = line(
+            tr::CLOSE.get(),
+            Do::Close(menu_of.to_owned(), model.target_opening(menu_of)),
+        );
         lines.push(close.with("x"));
     }
 

@@ -359,6 +359,9 @@ pub struct Seen {
     watch: Option<u64>,
     pub start: usize,
     pub updates: usize,
+    pub pages: usize,
+    /// Full pages already delivered at the first return from a terminal.
+    pub pages_at_return: Option<usize>,
     replies: Vec<(u64, Option<Refusal>)>,
     pub older: Vec<Item>,
     pub history: Option<(u64, Option<talk::history::Page>)>,
@@ -696,7 +699,7 @@ impl Seen {
             | News::Job { ref chat, .. }
                 if chat != &self.of => {}
             News::Maintenance(report) => self.maintenance.push(report),
-            News::Phone { .. } => {}
+            News::Phone { .. } | News::Created { .. } => {}
             News::Ports(ports) => self.ports.push(ports),
             News::Merge { tag, sides } => self.merges.push((tag, sides)),
             News::StartFailed { chat, problem } => self.failed_starts.push((chat, problem)),
@@ -718,6 +721,15 @@ impl Seen {
                 assert!(revision > self.revision);
                 self.revision = revision;
                 self.changed_rows = rows.iter().map(|r| r.chat.clone()).collect();
+                if self.pages_at_return.is_none()
+                    && rows.iter().any(|r| r.chat == self.of && r.live.is_none())
+                    && self
+                        .rows
+                        .iter()
+                        .any(|r| r.chat == self.of && r.live.is_some())
+                {
+                    self.pages_at_return = Some(self.pages);
+                }
                 self.rows
                     .retain(|r| !gone.contains(&r.chat) && !rows.iter().any(|n| n.chat == r.chat));
                 self.rows.extend(rows);
@@ -734,6 +746,7 @@ impl Seen {
                 ..
             } => {
                 self.watch = head.watch.take();
+                self.pages += 1;
                 (self.start, self.items, self.head) = (start, items, *head);
             }
             News::Update { mut update, .. } => {

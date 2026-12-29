@@ -9,7 +9,7 @@ fn changed() -> io::Error {
 struct Reserved {
     disk: Disk,
     full: PathBuf,
-    id: Arc<()>,
+    reservation: Reservation,
 }
 
 impl Reserved {
@@ -18,12 +18,12 @@ impl Reserved {
         if active.contains_key(full) {
             return None;
         }
-        let id = Arc::new(());
-        active.insert(full.into(), id.clone());
+        let reservation = Reservation::default();
+        active.insert(full.into(), reservation.clone());
         Some(Self {
             disk: disk.clone(),
             full: full.into(),
-            id,
+            reservation,
         })
     }
 
@@ -36,7 +36,7 @@ impl Reserved {
         let active = self.disk.active.lock().expect("no panic with it held");
         if !active
             .get(&self.full)
-            .is_some_and(|id| Arc::ptr_eq(id, &self.id))
+            .is_some_and(|r| Arc::ptr_eq(&r.removed, &self.reservation.removed))
             || self
                 .disk
                 .waits
@@ -71,10 +71,17 @@ impl Reserved {
         if &saved != edit {
             return Err(changed());
         }
-        self.check()?;
-        if remove {
-            fs::remove_file(file)?;
+        if !remove {
+            return self.check();
         }
+        let mut removed = self
+            .reservation
+            .removed
+            .lock()
+            .expect("no panic with it held");
+        self.check()?;
+        fs::remove_file(file)?;
+        *removed = true;
         Ok(())
     }
 }
@@ -84,7 +91,7 @@ impl Drop for Reserved {
         let mut active = self.disk.active.lock().expect("no panic with it held");
         if active
             .get(&self.full)
-            .is_some_and(|id| Arc::ptr_eq(id, &self.id))
+            .is_some_and(|r| Arc::ptr_eq(&r.removed, &self.reservation.removed))
         {
             active.remove(&self.full);
         }
@@ -137,11 +144,11 @@ impl Edits {
         &self,
         full: &Path,
         offer: &Offer,
-        restore: bool,
+        choice: Recovery,
     ) -> Option<Transfer> {
         let edit = self.offered(full, offer)?;
         let source = self.windows.get(&offer.window)?.borrow();
-        let target = if restore {
+        let target = if choice == Recovery::Restore {
             if self.all.contains_key(full) {
                 return None;
             }
@@ -227,10 +234,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (mut main, edit, offer) = setup(folder.path());
         let path = edit.full();
-        let first = main.transfer(&path, &offer, true).unwrap();
+        let first = main.transfer(&path, &offer, Recovery::Restore).unwrap();
         first.check().unwrap();
-        assert!(main.transfer(&path, &offer, true).is_none());
-        assert!(main.transfer(&path, &offer, false).is_none());
+        assert!(main.transfer(&path, &offer, Recovery::Restore).is_none());
+        assert!(main.transfer(&path, &offer, Recovery::Discard).is_none());
         first.publish().unwrap();
         first.finish(false).unwrap();
         let reloaded = || Edits::new(Some(folder.path().into()));
@@ -239,7 +246,7 @@ mod tests {
             reloaded().windows[&offer.window].borrow().of(&path),
             Some(&edit)
         );
-        let next = main.transfer(&path, &offer, true).unwrap();
+        let next = main.transfer(&path, &offer, Recovery::Restore).unwrap();
         next.publish().unwrap();
         assert!(main.accept(&next, &offer));
         next.finish(true).unwrap();
@@ -253,7 +260,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (mut main, edit, offer) = setup(folder.path());
         let path = edit.full();
-        let transfer = main.transfer(&path, &offer, true).unwrap();
+        let transfer = main.transfer(&path, &offer, Recovery::Restore).unwrap();
         transfer.publish().unwrap();
         main.put(&path, Some(edit.clone())).unwrap().write();
         assert!(!main.accept(&transfer, &offer));
@@ -271,7 +278,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (main, edit, offer) = setup(folder.path());
         let path = edit.full();
-        let transfer = main.transfer(&path, &offer, true).unwrap();
+        let transfer = main.transfer(&path, &offer, Recovery::Restore).unwrap();
         transfer.check().unwrap();
         let file = main.disk.file(folder.path(), &path);
         fs::write(&file, "different").unwrap();
@@ -288,7 +295,7 @@ mod tests {
         main.put(&path, Some(edit.clone()));
         let pending = main.put(&path, None).unwrap();
         offer.target = main.revision.clone();
-        let transfer = main.transfer(&path, &offer, true).unwrap();
+        let transfer = main.transfer(&path, &offer, Recovery::Restore).unwrap();
         assert!(transfer.publish().is_err());
         pending.write();
         assert!(Edits::new(Some(folder.path().into())).of(&path).is_none());
@@ -300,7 +307,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (main, edit, offer) = setup(folder.path());
         let path = edit.full();
-        let transfer = main.transfer(&path, &offer, false).unwrap();
+        let transfer = main.transfer(&path, &offer, Recovery::Discard).unwrap();
         transfer.check().unwrap();
         let file = transfer.source.file().unwrap();
         let newer = Saved {
@@ -334,8 +341,8 @@ mod tests {
             slot.put(&second, Some(second_edit)).unwrap().write();
             offer.revision = slot.revision.clone();
         }
-        let a = main.transfer(&first, &offer, false).unwrap();
-        let b = main.transfer(&second, &offer, false).unwrap();
+        let a = main.transfer(&first, &offer, Recovery::Discard).unwrap();
+        let b = main.transfer(&second, &offer, Recovery::Discard).unwrap();
         a.discard().unwrap();
         b.discard().unwrap();
         assert!(main.accept(&b, &offer));
@@ -345,11 +352,111 @@ mod tests {
     }
 
     #[test]
+    fn a_discard_committed_before_reopen_cannot_resurrect_or_consume_a_new_edit() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut main, edit, offer) = setup(folder.path());
+        let path = edit.full();
+        let transfer = main.transfer(&path, &offer, Recovery::Discard).unwrap();
+        transfer.check().unwrap();
+        transfer.discard().unwrap();
+        let row = Row {
+            chat: "cart".into(),
+            folder: edit.root.clone(),
+            opened: 12,
+            original: Some(8),
+            ..Default::default()
+        };
+        let child = main.separate(&row);
+        assert_eq!(
+            child.borrow().of(&path),
+            Edits::new(Some(folder.path().into()))
+                .separate(&row)
+                .borrow()
+                .of(&path)
+        );
+        child
+            .borrow_mut()
+            .put(&path, Some(edit.clone()))
+            .unwrap()
+            .write();
+        assert!(!main.accept(&transfer, &offer));
+        assert_eq!(child.borrow().of(&path), Some(&edit));
+        assert_eq!(
+            Edits::new(Some(folder.path().into()))
+                .separate(&row)
+                .borrow()
+                .of(&path),
+            Some(&edit)
+        );
+    }
+
+    #[test]
+    fn reopening_during_removal_defers_only_that_window_until_the_result_is_known() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut main, edit, offer) = setup(folder.path());
+        let path = edit.full();
+        let transfer = main.transfer(&path, &offer, Recovery::Discard).unwrap();
+        transfer.check().unwrap();
+        let row = Row {
+            chat: "cart".into(),
+            folder: edit.root.clone(),
+            opened: 8,
+            ..Default::default()
+        };
+        let removing = transfer.source.reservation.removed.lock().unwrap();
+        let pending = main
+            .try_separate(&row)
+            .err()
+            .expect("wait off the UI thread");
+        let other = Row {
+            chat: "total".into(),
+            ..row.clone()
+        };
+        assert!(main.try_separate(&other).is_ok());
+        drop(removing);
+        pending.wait();
+        assert_eq!(main.separate(&row).borrow().of(&path), Some(&edit));
+        assert!(transfer.discard().is_err());
+    }
+
+    #[test]
+    fn reopening_after_publish_keeps_the_edit_and_withdraws_only_the_unused_target() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut main, edit, offer) = setup(folder.path());
+        let path = edit.full();
+        let transfer = main.transfer(&path, &offer, Recovery::Restore).unwrap();
+        transfer.check().unwrap();
+        transfer.publish().unwrap();
+        let row = Row {
+            chat: "cart".into(),
+            folder: edit.root.clone(),
+            opened: 8,
+            ..Default::default()
+        };
+        let child = main.separate(&row);
+        assert!(!main.accept(&transfer, &offer));
+        let later = Edit {
+            text: "new words".into(),
+            ..edit
+        };
+        child
+            .borrow_mut()
+            .put(&path, Some(later.clone()))
+            .unwrap()
+            .write();
+        transfer.finish(false).unwrap();
+        assert!(main.of(&path).is_none());
+        let mut read = Edits::new(Some(folder.path().into()));
+        assert!(read.of(&path).is_none());
+        assert_eq!(read.separate(&row).borrow().of(&path), Some(&later));
+    }
+
+    #[test]
     fn reopening_a_window_invalidates_an_earlier_discard_before_its_write() {
         let folder = tempfile::tempdir().unwrap();
         let (mut main, edit, offer) = setup(folder.path());
         let path = edit.full();
-        let transfer = main.transfer(&path, &offer, false).unwrap();
+        let transfer = main.transfer(&path, &offer, Recovery::Discard).unwrap();
         transfer.check().unwrap();
         let row = Row {
             chat: "cart".into(),

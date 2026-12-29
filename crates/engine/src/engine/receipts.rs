@@ -5,7 +5,7 @@ use super::{Engine, Journal, News, Refusal, Result, Time, now};
 use crate::journal::Writer;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use talk::wire::{Operation, WindowCall};
+use talk::wire::{Opening, Operation, WindowCall};
 
 const NAME: &str = "desktop receipts";
 const CAPACITY: usize = 4096;
@@ -21,6 +21,10 @@ pub(super) struct Receipts {
     pub changed: bool,
     #[serde(skip)]
     files: BTreeMap<String, Waiting>,
+    // An opening is meaningful in this engine alone. Keep the additional
+    // evidence private and no longer than the corresponding receipt.
+    #[serde(skip)]
+    pub(super) created: BTreeMap<Operation, (Opening, Time)>,
 }
 
 struct Waiting {
@@ -86,7 +90,9 @@ impl Receipts {
         let remove = expired.max(self.results.len().saturating_sub(CAPACITY));
         if remove > 0 {
             self.through = self.through.max(self.results[remove - 1].0.issued);
-            self.results.drain(..remove);
+            for (mark, _) in self.results.drain(..remove) {
+                self.created.remove(&mark);
+            }
             self.changed = true;
         }
     }
@@ -145,12 +151,24 @@ impl Engine {
         }
     }
 
-    pub(super) fn receipt(&mut self, client: u64, mark: Operation) -> Option<Refusal> {
+    pub(super) fn receipt(&mut self, client: u64, to: u64, mark: Operation) -> Option<Refusal> {
         if !self.clients.get(client).is_some_and(|c| c.known) {
             return Some(Refusal::Unknown);
         }
         let wall = now();
         if let Some(result) = self.receipts.result(mark, wall) {
+            if result.is_none()
+                && let Some(&(opening, original)) = self.receipts.created.get(&mark)
+            {
+                self.replies.push((
+                    client,
+                    News::Created {
+                        to,
+                        opening,
+                        original,
+                    },
+                ));
+            }
             return result;
         }
         // A folder check or a prefix read on another connection can still
@@ -164,17 +182,44 @@ impl Engine {
     /// Check again whenever control returns from a reader. Nothing else can
     /// take the same mark between this decision and the journal transaction.
     pub(super) fn may_submit(&mut self, client: u64, call: &WindowCall) -> bool {
-        let Some(mark) = call.mark else { return true };
-        let error = if !call.request.needs_receipt()
-            || !self.clients.get(client).is_some_and(|c| c.known)
-        {
-            Refusal::Unknown
-        } else if let Some(result) = self.receipts.result(mark, now()) {
-            result.unwrap_or(Refusal::Unconfirmed)
-        } else {
+        if let Some(mark) = call.mark {
+            let error = if !call.request.needs_receipt()
+                || !self.clients.get(client).is_some_and(|c| c.known)
+            {
+                Some(Refusal::Unknown)
+            } else {
+                self.receipts
+                    .result(mark, now())
+                    .map(|result| result.unwrap_or(Refusal::Unconfirmed))
+            };
+            if let Some(error) = error {
+                self.complete(client, call.id, None, Some(error));
+                return false;
+            }
+        }
+        // Check before even an implicit reopen (Pass can need a prefix
+        // read first). A failed check is this submission's durable result.
+        let Some(expected) = call.target_opening else {
             return true;
         };
-        self.complete(client, call.id, None, Some(error));
+        let error = match call.request.submission_target() {
+            None => Refusal::Unknown,
+            Some(id) => match self.chats.get(id).filter(|c| c.visible()) {
+                None => Refusal::NoChat,
+                Some(chat)
+                    if expected.matches(
+                        self.revision[0],
+                        chat.opening,
+                        chat.created_by,
+                        client,
+                    ) =>
+                {
+                    return true;
+                }
+                Some(_) => Refusal::Over,
+            },
+        };
+        self.complete(client, call.id, call.mark, Some(error));
         false
     }
 

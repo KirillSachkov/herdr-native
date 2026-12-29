@@ -16,6 +16,19 @@ pub(crate) struct DraftOwner {
 }
 
 impl DraftOwner {
+    pub(crate) fn created(chat: &str, folder: &str, agent: &str, opened: talk::Time) -> Self {
+        Self {
+            thread: Thread {
+                chat: chat.into(),
+                folder: folder.into(),
+                opened,
+            },
+            agent: agent.into(),
+            temporary: true,
+            version: Arc::default(),
+        }
+    }
+
     pub(crate) fn new(row: &Row, next: Option<&NextAgent>) -> Self {
         Self {
             thread: Thread::of(row),
@@ -242,6 +255,28 @@ impl Lost {
 }
 
 impl Kept {
+    /// Old copies kept pending sends in the ordinary window queue. Only
+    /// unconfirmed sends have this provenance. A recovered queue edit,
+    /// question or review note must stay in its own conversation.
+    pub(crate) fn identify_window_messages(&mut self) {
+        for slot in self.window_drafts.values_mut() {
+            let Some(owner) = slot.owner.as_ref().filter(|o| o.temporary) else {
+                continue;
+            };
+            for parked in &mut slot.parked {
+                if parked.first && parked.owner.as_ref().is_some_and(|o| o.same_thread(owner)) {
+                    parked.bind(owner.clone());
+                }
+            }
+            for (to, draft) in slot.unconfirmed.drain(..) {
+                let group = slot.first_drafts.get_or_insert_with(|| {
+                    FirstDrafts::restored(&owner.thread.folder, &owner.agent)
+                });
+                group.unconfirmed(owner, to.agent, draft);
+            }
+        }
+    }
+
     pub(crate) fn closing_field(
         &mut self,
         row: &Row,

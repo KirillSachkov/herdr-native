@@ -12,6 +12,7 @@ use crate::composer::{
     parked::{Parked, Recipient},
 };
 use crate::desk::{DRAFTS, Desk, Draft, Kept, Thread};
+use crate::model::Transport;
 use crate::model::first::FirstDrafts;
 use crate::notes::Notes;
 use crate::words::called;
@@ -149,7 +150,7 @@ impl WindowDraft {
 }
 
 struct Link {
-    send: Box<dyn Fn(Request) -> u64>,
+    send: Box<Transport>,
     words: async_channel::Receiver<Word>,
 }
 
@@ -176,7 +177,7 @@ struct Child {
     // Drop both halves of the connection on window close. A long-running
     // file operation can still have a reference to the old model.
     _reader: Task<()>,
-    _send: Rc<dyn Fn(Request) -> u64>,
+    _send: Rc<Transport>,
 }
 
 struct Owner {
@@ -223,7 +224,7 @@ impl Windows {
                 },
             );
             Link {
-                send: Box::new(move |r| client.ask(r)),
+                send: Box::new(move |r, target| client.ask_at(r, target)),
                 words,
             }
         }));
@@ -253,6 +254,7 @@ impl Windows {
             .model
             .update(cx, |main, cx| {
                 if !owner.appearance.owns(&row)
+                    || !matches!(&request, Request::CloseIf {expected,..} if *expected == main.target_opening(&row.chat))
                     || main
                         .windows
                         .children
@@ -327,21 +329,42 @@ impl Windows {
     pub(crate) fn copy(
         &self,
         of: &str,
+        expected: talk::wire::Opening,
         before: Option<String>,
-        question: Option<String>,
+        question: Option<&str>,
         cx: &mut Context<Model>,
-    ) {
-        let Some(owner) = &self.owner else { return };
+    ) -> bool {
+        let Some(owner) = &self.owner else {
+            return false;
+        };
+        // The two clients can receive different lists in the same frame.
+        // Dispatch against the source seen in the invoking window.
+        let id = cx.entity_id();
+        let sent = owner
+            .model
+            .update(cx, |model, cx| {
+                if model.windows.children.get(of).is_none_or(|c| c.model != id)
+                    || model
+                        .desk
+                        .row(of)
+                        .is_none_or(|row| !owner.appearance.owns(row))
+                    || model.target_opening(of) != expected
+                    || model.wait_for_engine(cx)
+                {
+                    return false;
+                }
+                model.copy_with_question(of, before, question.map(str::to_owned), cx);
+                true
+            })
+            .unwrap_or(false);
+        if !sent {
+            return false;
+        }
         let main = owner.main;
-        let of = of.to_owned();
         cx.defer(move |cx| {
-            let _ = main.update(cx, |shell, window, cx| {
-                window.activate_window();
-                shell
-                    .model
-                    .update(cx, |m, cx| m.copy_with_question(&of, before, question, cx));
-            });
+            let _ = main.update(cx, |_, window, _| window.activate_window());
         });
+        true
     }
 
     fn room(&self, kept: &Kept, slot: &str) -> bool {
@@ -530,7 +553,27 @@ fn open(
         thread: Thread::of(row),
         opened: row.opened,
     };
-    let edits = source.file_edits.borrow_mut().separate(row);
+    let edits = match source.file_edits.borrow_mut().try_separate(row) {
+        Ok(edits) => edits,
+        Err(deleting) => {
+            let expected = source.target_opening(&chat);
+            let done = cx.background_spawn(async move { deleting.wait() });
+            cx.spawn(async move |cx| {
+                done.await;
+                let _ = main.update(cx, |shell, window, cx| {
+                    if window.is_window_active()
+                        && shell.model.read(cx).target_opening(&chat) == expected
+                    {
+                        shell
+                            .model
+                            .update(cx, |m, cx| m.thread_window(chat, window, cx));
+                    }
+                });
+            })
+            .detach();
+            return Ok(());
+        }
+    };
     let profile = source.desk.profile.clone();
     let saved = source.desk.kept.window_drafts.get(&slot);
     let mut kept = WindowDraft::initial(&source.desk.kept, row, saved);
@@ -547,11 +590,11 @@ fn open(
     };
     owner.offer(&mut kept);
     let Link { send, words } = connect();
-    let send = Rc::<dyn Fn(Request) -> u64>::from(send);
+    let send = Rc::<Transport>::from(send);
     let weak_send = Rc::downgrade(&send);
     let child = cx.new(|cx| {
-        let mut child = Model::with_initial(
-            move |request| weak_send.upgrade().map_or(0, |f| f(request)),
+        let mut child = Model::with_transport(
+            move |request, target| weak_send.upgrade().map_or(0, |f| f(request, target)),
             None,
             || kept,
             cx,

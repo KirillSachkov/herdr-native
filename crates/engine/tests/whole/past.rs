@@ -356,6 +356,7 @@ fn a_history_read_cannot_persist_a_change_without_its_receipt() {
         serde_json::to_value(WindowCall {
             id: 7001,
             mark: Some(mark),
+            target_opening: None,
             request: Request::Rename {
                 chat: CHAT.into(),
                 name: "uncommitted".into(),

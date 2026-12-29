@@ -55,13 +55,16 @@ fn separate_homes_never_share_a_journal_or_a_socket() {
 type Heard = Arc<(Mutex<Vec<Word>>, Condvar)>;
 
 fn client(rig: &Rig, starts: bool) -> (Client, Heard) {
-    let heard = Heard::default();
-    let to = heard.clone();
     let launch = rig.starter();
-    let start = move || {
+    starting(rig, move || {
         anyhow::ensure!(starts, "no engine here");
         launch()
-    };
+    })
+}
+
+fn starting(rig: &Rig, start: impl Fn() -> anyhow::Result<()> + Send + 'static) -> (Client, Heard) {
+    let heard = Heard::default();
+    let to = heard.clone();
     let client = Client::new(rig.home(), start, move |word| {
         to.0.lock().unwrap().push(word);
         to.1.notify_all();
@@ -106,7 +109,12 @@ fn send(id: &str, text: &str) -> Request {
 #[test]
 fn what_was_asked_with_no_engine_there_is_done_once_by_the_next_one() {
     let mut rig = Rig::new("client", USUAL);
-    let (client, heard) = client(&rig, true);
+    let (resume, paused) = std::sync::mpsc::channel();
+    let launch = rig.starter();
+    let (client, heard) = starting(&rig, move || {
+        paused.recv_timeout(Duration::from_secs(12))?;
+        launch()
+    });
     let new = Request::New {
         chat: CHAT.into(),
         agent: "claude".into(),
@@ -123,8 +131,14 @@ fn what_was_asked_with_no_engine_there_is_done_once_by_the_next_one() {
         _ => None,
     });
     rig.crash();
-    // The client starts an engine by itself, and this one knows the chat.
+    // The dead socket must be gone from the keeper, and its replacement
+    // cannot start until this request is queued. A write to the old socket
+    // would instead require a receipt and must never be replayed.
+    hears(&heard, "disconnected", |word| {
+        matches!(word, Word::Away(_)).then_some(())
+    });
     let sent = client.ask(send("u1", "hello"));
+    resume.send(()).unwrap();
     assert_eq!(reply(&heard, sent), None);
     // The same message under another number: the answer to the first was lost.
     assert_eq!(reply(&heard, client.ask(send("u1", "hello"))), None);

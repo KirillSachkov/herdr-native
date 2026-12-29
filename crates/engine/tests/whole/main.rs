@@ -2206,10 +2206,14 @@ with_each! {
         until("terminal opened", || std::fs::read_to_string(rig.root.join("agent/cli-open")).is_ok_and(|s| s==session));
         assert!(!alive(old));
         assert_eq!(view.ask(Request::Send{chat:CHAT.into(),message:Message{id:"second".into(),text:"no".into(),..Default::default()},now:false}), Some(Refusal::InTerminal));
-        view.till("terminal",|s| s.row().live.is_some());
+        let terminal = view.till("terminal",|s| s.row().live.is_some());
         drop(cli.stdin.take());
         assert!(cli.wait().unwrap().success());
         let seen = view.till("returned",|s|s.row().live.is_none());
+        // The socket reader can have read several frames before waking us.
+        // Check the state at the first returned row, not just at wakeup.
+        assert_eq!(seen.pages_at_return, Some(terminal.pages + 1));
+        assert_eq!(seen.pages, terminal.pages + 1);
         if row.agent=="codex" {
             // The stand-in cannot replay this thread.
             assert!(seen.items.iter().any(|i|matches!(&i.body,Body::Note(Note::TerminalHistory{agent}) if agent=="Codex")));

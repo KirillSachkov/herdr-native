@@ -95,7 +95,12 @@ impl Model {
         cx: &mut gpui::Context<Self>,
     ) -> Self {
         let file = Some(home.path().join("window.json"));
-        let mut model = Self::with_initial(move |request| client.ask(request), file, initial, cx);
+        let mut model = Self::with_transport(
+            move |request, target| client.ask_at(request, target),
+            file,
+            initial,
+            cx,
+        );
         model.windows.enable(home.clone());
         model
     }

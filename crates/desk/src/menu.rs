@@ -70,7 +70,7 @@ pub enum Do {
     Project(String, Turn),
     /// Back into the list, and the next thread begins there.
     TakeBack(String),
-    Close(String),
+    Close(String, talk::wire::Opening),
     Rename(String),
     Arrange(Box<Arrange>),
     ThreadWindow(String),

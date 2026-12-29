@@ -45,7 +45,7 @@ struct Target {
     detail: String,
     to: Destination,
     /// Absent only for a new conversation with a fresh random id.
-    existing: Option<(Time, u64)>,
+    existing: Option<(Time, u64, talk::wire::Opening)>,
 }
 
 impl Target {
@@ -73,7 +73,7 @@ impl Target {
         }
     }
 
-    fn from_row(row: &Row, agent: &AgentRow) -> Self {
+    fn from_row(row: &Row, agent: &AgentRow, opening: talk::wire::Opening) -> Self {
         let access = agent_access(Some(&row.agent), row.settings.allows()).0;
         let model = row
             .settings
@@ -85,7 +85,7 @@ impl Target {
             title: called(&row.title),
             detail: format!("{} · {model} · {access} · {}", agent.name, row.folder),
             to: Destination::from(row),
-            existing: Some((row.opened, row.turn)),
+            existing: Some((row.opened, row.turn, opening)),
         }
     }
 
@@ -95,7 +95,9 @@ impl Target {
         };
         row.agent == self.to.agent
             && row.folder == self.to.folder
-            && self.existing.is_none_or(|(opened, _)| opened == row.opened)
+            && self.existing.is_none_or(|(opened, _, opening)| {
+                opened == row.opened && opening == model.target_opening(&self.chat)
+            })
             && self
                 .to
                 .session
@@ -111,10 +113,11 @@ impl Target {
             return false;
         }
         let row = model.desk.row(&self.chat);
-        if let Some((opened, turn)) = self.existing {
+        if let Some((opened, turn, opening)) = self.existing {
             return row.is_some_and(|r| {
                 r.opened == opened
                     && r.turn == turn
+                    && opening == model.target_opening(&self.chat)
                     && model.available(r)
                     && Destination::from(r) == self.to
             });
@@ -202,7 +205,7 @@ impl Model {
                 && let Some(a) = self.desk.agent(&row.agent).filter(|a| a.installed)
                 && supports(a, row.settings.allows())
             {
-                choices.push(Target::from_row(row, a));
+                choices.push(Target::from_row(row, a, self.target_opening(&row.chat)));
             }
         }
         for agent in self
@@ -253,36 +256,47 @@ impl Model {
                 continue;
             }
             if existing {
-                self.schedule_copy(index, When::Undo(clicked));
+                self.schedule_copy(index, When::Undo(clicked), None);
             } else {
-                let receipt = &mut self.share.receipts[index];
+                let receipt = &self.share.receipts[index];
                 let to = &receipt.target.to;
-                let id = (self.ask)(Request::New {
+                let id = self.request(Request::New {
                     chat: receipt.target.chat.clone(),
                     agent: to.agent.clone(),
                     folder: to.folder.clone(),
                     settings: to.settings.clone(),
                 });
-                receipt.state = State::Creating(clicked);
+                self.share.receipts[index].state = State::Creating(clicked);
                 self.share.pending.insert(id, index);
             }
         }
         cx.notify();
     }
 
-    fn schedule_copy(&mut self, index: usize, when: When) {
-        let receipt = &mut self.share.receipts[index];
-        let id = (self.ask)(Request::Schedule {
-            chat: receipt.target.chat.clone(),
-            to: Box::new(receipt.target.to.clone()),
-            message: Message {
-                id: receipt.id.clone(),
-                text: self.share.text.clone(),
-                ..Default::default()
+    fn schedule_copy(&mut self, index: usize, when: When, creating: Option<u64>) {
+        let receipt = &self.share.receipts[index];
+        let target = match creating {
+            Some(ticket) => talk::wire::Opening {
+                generation: self.revisions.latest[0],
+                opening: 0,
+                creating: Some(ticket),
             },
-            when,
-        });
-        receipt.state = State::Scheduling;
+            None => self.target_opening(&receipt.target.chat),
+        };
+        let id = (self.transport)(
+            Request::Schedule {
+                chat: receipt.target.chat.clone(),
+                to: Box::new(receipt.target.to.clone()),
+                message: Message {
+                    id: receipt.id.clone(),
+                    text: self.share.text.clone(),
+                    ..Default::default()
+                },
+                when,
+            },
+            Some(target),
+        );
+        self.share.receipts[index].state = State::Scheduling;
         self.share.pending.insert(id, index);
     }
 
@@ -304,7 +318,7 @@ impl Model {
                 // A late reply cannot extend the person's original click.
                 let when = When::Undo(clicked);
                 if receipt.target.supported(self) && when.deadline(now()).is_some() {
-                    self.schedule_copy(index, when);
+                    self.schedule_copy(index, when, Some(to));
                     cx.notify();
                     return;
                 }

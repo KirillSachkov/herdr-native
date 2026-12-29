@@ -528,6 +528,11 @@ impl Desk {
         row.copy
             && !on_screen
             && !self.sides.contains_key(&row.chat)
+            && self
+                .kept
+                .first_drafts
+                .get(&row.chat)
+                .is_none_or(|group| group.is_empty())
             && !self.kept.drafts.iter().any(|d| d.0 == row.chat)
             && !self
                 .kept
@@ -954,7 +959,7 @@ impl Desk {
                 .next
                 .insert(chat.clone(), NextAgent { agent, settings });
         }
-        if self.draft_for(&chat).is_some() {
+        if self.draft_for(&chat).is_some() && !self.kept.first_for.contains_key(&chat) {
             self.record_recipient(&chat);
         }
     }

@@ -54,8 +54,14 @@ impl Window {
     }
 
     fn submit(&mut self, request: Request) -> (u64, Value) {
-        let id = self.client.ask(request.clone());
+        self.submit_at(request, None)
+    }
+
+    fn submit_at(&mut self, request: Request, target: Option<Opening>) -> (u64, Value) {
+        let id = self.client.ask_at(request.clone(), target);
         let line = self.read();
+        let packet: WindowCall = serde_json::from_value(line.clone()).unwrap();
+        assert_eq!(packet.target_opening, target);
         let call: Call = serde_json::from_value(line.clone()).unwrap();
         assert_eq!(call.id, id);
         assert_eq!(call.request, request);
@@ -96,6 +102,294 @@ fn asking(rig: &Rig) -> View {
     view.send("1", "ask", false);
     view.till("question", |s| !s.head.asks.is_empty());
     view
+}
+
+#[test]
+fn a_refused_creation_cannot_deliver_either_message_to_the_winning_window() {
+    let rig = Rig::new("occupied", USUAL);
+    let mut origin = rig.view();
+    let mut peer = rig.view();
+    let mut window = Window::open(&rig);
+    let (creating, new) = window.submit(Request::New {
+        chat: CHAT.into(),
+        folder: rig.root.join("work").to_string_lossy().into(),
+        agent: "claude".into(),
+        settings: Settings::default(),
+    });
+    assert_eq!(
+        origin.ask(Request::Ahead {
+            chat: CHAT.into(),
+            folder: rig.root.join("work").to_string_lossy().into(),
+            agent: "claude".into(),
+            settings: Settings::default(),
+        }),
+        None
+    );
+    peer.begin(&rig, "claude");
+    let generation = peer.now().revision[0];
+    let target = Some(Opening {
+        generation,
+        opening: 0,
+        creating: Some(7001),
+    });
+    let mut messages = [
+        window.submit_at(send("1", "cart"), target),
+        window.submit_at(send("2", "shipping"), target),
+    ];
+    let mut new = new;
+    new["id"] = 7001.into();
+    origin.raw(new);
+    assert_eq!(origin.reply(7001), Some(Refusal::Exists));
+    for (to, line) in &mut messages {
+        line["id"] = (7000 + *to).into();
+        origin.raw(line.clone());
+    }
+    for (to, _) in messages {
+        assert_eq!(origin.reply(7000 + to), Some(Refusal::Over));
+    }
+    assert_eq!(window.disconnect(creating), Some(Refusal::Exists));
+    peer.watch();
+    assert!(peer.now().items.is_empty());
+}
+
+#[test]
+fn desktop_submissions_require_the_current_opening_or_this_connections_creation() {
+    let rig = Rig::new("guards", USUAL);
+    let mut peer = rig.view();
+    let (client, heard) = desktop(&rig);
+    let new = Request::New {
+        chat: CHAT.into(),
+        folder: rig.root.join("work").to_string_lossy().into(),
+        agent: "claude".into(),
+        settings: Settings::default(),
+    };
+    let creating = client.ask(new.clone());
+    assert_eq!(reply(&heard, creating), None);
+    let opened = hears(&heard, "creation proof", |word| match word {
+        Word::News(News::Created { to, opening, .. }) if *to == creating => Some(*opening),
+        _ => None,
+    });
+    let preview = Opening {
+        opening: 0,
+        creating: Some(creating),
+        ..opened
+    };
+    let (other, seen) = desktop(&rig);
+    assert_eq!(reply(&seen, other.ask(new)), Some(Refusal::Exists));
+    assert_eq!(
+        reply(&seen, other.ask_at(send("foreign", "wrong"), Some(preview))),
+        Some(Refusal::Over)
+    );
+    let ask = |request, target| reply(&heard, client.ask_at(request, Some(target)));
+    peer.watch();
+    assert_eq!(ask(send("1", "shop"), preview), None);
+    peer.answered("shop");
+    let row = peer.now().row().clone();
+    let attempts = || {
+        let message = || Message {
+            id: "x".into(),
+            text: "late".into(),
+            ..Default::default()
+        };
+        [
+            send("late", "late"),
+            Request::Pass {
+                chat: CHAT.into(),
+                message: message(),
+                next: NextAgent::default(),
+            },
+            Request::Rewrite {
+                chat: CHAT.into(),
+                instead: "1".into(),
+                message: message(),
+            },
+            Request::Rename {
+                chat: CHAT.into(),
+                name: "late question".into(),
+            },
+            Request::Schedule {
+                chat: CHAT.into(),
+                message: message(),
+                to: Box::new(dispatch::Destination::from(&row)),
+                when: dispatch::When::At(0),
+            },
+            Request::Copy {
+                chat: "side".into(),
+                of: CHAT.into(),
+                before: None,
+            },
+        ]
+    };
+    assert_eq!(peer.ask(Request::Close { chat: CHAT.into() }), None);
+    for action in attempts() {
+        assert_eq!(ask(action, opened), Some(Refusal::NoChat));
+    }
+    assert!(peer.now().rows.iter().all(|r| r.chat != CHAT));
+    assert_eq!(peer.ask(Request::Reopen { chat: CHAT.into() }), None);
+    let current = peer.till("reopened", |s| {
+        s.rows
+            .iter()
+            .any(|r| r.chat == CHAT && r.opening != opened.opening)
+    });
+    let fresh = Opening {
+        opening: current.row().opening,
+        ..opened
+    };
+    for stale in [
+        preview,
+        opened,
+        Opening {
+            generation: fresh.generation + 1,
+            ..fresh
+        },
+    ] {
+        for action in attempts() {
+            assert_eq!(ask(action, stale), Some(Refusal::Over));
+        }
+    }
+    let copy = client.ask_at(
+        Request::Copy {
+            chat: "side".into(),
+            of: CHAT.into(),
+            before: None,
+        },
+        Some(fresh),
+    );
+    assert_eq!(reply(&heard, copy), None);
+    let side = hears(&heard, "copy proof", |word| match word {
+        Word::News(News::Created { to, opening, .. }) if *to == copy => Some(*opening),
+        _ => None,
+    });
+    assert_ne!(side, fresh);
+    let Request::Send { message, now, .. } = send("2", "side") else {
+        unreachable!()
+    };
+    assert_eq!(
+        ask(
+            Request::Send {
+                chat: "side".into(),
+                message,
+                now
+            },
+            Opening {
+                creating: Some(copy),
+                ..preview
+            }
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_confirmed_side_question_cannot_name_or_reach_a_replacement_copy() {
+    let rig = Rig::new("side-copy", USUAL);
+    let mut peer = rig.view();
+    peer.begin(&rig, "claude");
+    peer.send("1", "shop", true);
+    let row = peer.answered("shop");
+    let source = Opening {
+        generation: row.revision[0],
+        opening: row.row().opening,
+        creating: None,
+    };
+    let (client, heard) = desktop(&rig);
+    let creating = client.ask_at(
+        Request::Copy {
+            chat: "cart".into(),
+            of: CHAT.into(),
+            before: None,
+        },
+        Some(source),
+    );
+    assert_eq!(reply(&heard, creating), None);
+    let verified = hears(&heard, "side question", |word| match word {
+        Word::News(News::Created { to, opening, .. }) if *to == creating => Some(*opening),
+        _ => None,
+    });
+    // Let the other window replace the copy after the successful Reply,
+    // while both actions from the source window are still in transit.
+    assert_eq!(
+        peer.ask(Request::Close {
+            chat: "cart".into()
+        }),
+        None
+    );
+    assert_eq!(peer.copy("cart", None), None);
+    for target in [
+        verified,
+        Opening {
+            opening: 0,
+            creating: Some(creating),
+            ..verified
+        },
+    ] {
+        for action in [
+            Request::Rename {
+                chat: "cart".into(),
+                name: "Which file?".into(),
+            },
+            Request::Send {
+                chat: "cart".into(),
+                now: false,
+                message: Message {
+                    id: "2".into(),
+                    text: "Which file?".into(),
+                    ..Default::default()
+                },
+            },
+        ] {
+            assert_eq!(
+                reply(&heard, client.ask_at(action, Some(target))),
+                Some(Refusal::Over)
+            );
+        }
+    }
+    peer.turn_to("cart");
+    assert!(peer.now().row().copy);
+    assert_ne!(peer.now().row().title, Title::Words("Which file?".into()));
+}
+
+#[test]
+fn only_the_creator_receives_the_opening_even_when_the_reply_was_lost() {
+    let rig = Rig::new("created", USUAL);
+    let mut origin = rig.view();
+    let (other, seen) = desktop(&rig);
+    let mut window = Window::open(&rig);
+    let heard = window.heard.clone();
+    let (to, line) = window.submit(Request::New {
+        chat: CHAT.into(),
+        folder: rig.root.join("work").to_string_lossy().into(),
+        agent: "claude".into(),
+        settings: Settings::default(),
+    });
+    accepted(&mut origin, line);
+    let created = origin.till("created", |s| s.rows.iter().any(|r| r.chat == CHAT));
+    assert_eq!(window.disconnect(to), None);
+    assert_eq!(
+        reply(&seen, other.ask(Request::Viewing { chat: None })),
+        None
+    );
+    let proofs = |messages: &Heard| {
+        messages
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|word| {
+                let Word::News(news) = word else { return None };
+                let data = serde_json::to_value(news).unwrap();
+                (data["is"] == "created").then_some(data)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        proofs(&heard),
+        [serde_json::json!({
+            "is": "created", "to": to, "original": created.row().first_opened(),
+            "opening": {"generation": created.revision[0], "opening": created.row().opening}
+        })]
+    );
+    assert!(proofs(&seen).is_empty());
 }
 
 #[test]

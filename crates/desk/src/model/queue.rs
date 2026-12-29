@@ -52,7 +52,7 @@ impl Model {
             self.say(tr::QUEUE_EDIT_COLLISION.get().into(), cx);
             return;
         }
-        let id = (self.ask)(Request::EditQueue {
+        let id = self.request(Request::EditQueue {
             chat: chat.clone(),
             message: message.id.clone(),
             agent: next.agent.clone(),
@@ -244,7 +244,7 @@ impl Model {
             self.say(tr::GOAL_CHANGED.get().into(), cx);
             return;
         }
-        let request = (self.ask)(Request::Goal {
+        let request = self.request(Request::Goal {
             chat: chat.into(),
             expected: Box::new(expected.clone()),
             action,
@@ -261,7 +261,7 @@ impl Model {
             .and_then(|open| open.head.later.as_ref())
             .is_some_and(|p| p.message.id == id)
         {
-            let request = (self.ask)(Request::SendEarly {
+            let request = self.request(Request::SendEarly {
                 chat: chat.into(),
                 message: id.into(),
             });
@@ -289,7 +289,7 @@ impl Model {
         {
             return;
         }
-        let request = (self.ask)(Request::JoinQueue {
+        let request = self.request(Request::JoinQueue {
             chat: chat.into(),
             turn,
             expected: expected.to_vec(),

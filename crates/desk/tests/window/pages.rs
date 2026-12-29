@@ -1365,6 +1365,115 @@ fn project_fold_reverses_at_the_current_height_and_a_new_look_resets_it(cx: &mut
 }
 
 #[gpui::test]
+fn closing_from_a_menu_or_a_held_cross_belongs_to_the_opening_at_press(cx: &mut TestAppContext) {
+    for menu in [true, false] {
+        for (generation, opening) in [(7, 42), (7, 43), (8, 42)] {
+            let mut scene = Scene::three(cx);
+            let listed = |generation, opening, n| {
+                Word::News(News::Rows {
+                    rows: vec![Row {
+                        opening,
+                        ..row("b", 1, Status::Idle)
+                    }],
+                    gone: vec![],
+                    revision: [generation, n],
+                })
+            };
+            scene.hear(vec![listed(7, 42, 1)]);
+            scene.hover("row-b");
+            let cross = scene.cx.debug_bounds("close-b").unwrap().center();
+            let left = gpui::MouseButton::Left;
+            if menu {
+                scene.press_right("row-b");
+            } else {
+                scene
+                    .cx
+                    .simulate_mouse_down(cross, left, Modifiers::default());
+                scene.cx.run_until_parked();
+            }
+            scene.hear(vec![listed(generation, opening, 2)]);
+            scene.asked();
+            if menu {
+                scene.keys("up enter");
+            } else {
+                scene
+                    .cx
+                    .simulate_mouse_up(cross, left, Modifiers::default());
+                scene.cx.run_until_parked();
+            }
+            let same = (generation, opening) == (7, 42);
+            let calls = scene.asked();
+            assert_eq!(
+                calls.iter().any(|r| r.closing() == Some("b")),
+                same,
+                "{menu} {generation} {opening} {calls:?}"
+            );
+            assert_eq!(scene.desk(|d| d.row("b").is_none()), same);
+            assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
+        }
+    }
+}
+
+#[gpui::test]
+fn a_second_close_applies_to_the_same_opening_after_a_working_warning(cx: &mut TestAppContext) {
+    for status in [Status::Working, Status::Idle] {
+        let mut scene = Scene::three(cx);
+        let mut current = Row {
+            opening: 1,
+            turn: 8,
+            ..row("a", 1, Status::Working)
+        };
+        scene.rows(vec![current.clone()], &[]);
+        scene.keys("cmd-w");
+        assert!(scene.asked().iter().all(|r| r.closing().is_none()));
+        current.status = status;
+        scene.rows(vec![current.clone()], &[]);
+        scene.pass(260);
+        scene.keys("cmd-w");
+        let mode = if status == Status::Working {
+            CloseMode::Stop(8)
+        } else {
+            CloseMode::Close
+        };
+        assert!(
+            scene
+                .asked()
+                .contains(&current.close_request(0, None, mode))
+        );
+    }
+}
+
+#[gpui::test]
+fn closing_after_a_working_warning_cannot_close_a_new_idle_opening(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.rows(
+        vec![Row {
+            opening: 1,
+            turn: 8,
+            ..row("a", 1, Status::Working)
+        }],
+        &[],
+    );
+    scene.keys("cmd-w");
+    assert!(scene.asked().iter().all(|r| r.closing().is_none()));
+    scene.rows(
+        vec![Row {
+            opening: 2,
+            turn: 8,
+            ..row("a", 1, Status::Idle)
+        }],
+        &[],
+    );
+    scene.pass(250);
+    scene.keys("cmd-w");
+    assert!(scene.asked().iter().all(|r| r.closing().is_none()));
+    assert!(scene.desk(|d| d.row("a").is_some()));
+    scene.pass(250);
+    scene.keys("cmd-w");
+    assert!(scene.asked().iter().any(|r| r.closing() == Some("a")));
+}
+
+#[gpui::test]
 fn a_shortcut_during_a_restart_cannot_close_a_thread_later(cx: &mut TestAppContext) {
     let mut scene = Scene::three(cx);
     scene.adapter(true);

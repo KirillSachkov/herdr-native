@@ -62,6 +62,7 @@ pub enum Told {
     /// The disk has answered for the first time.
     Ready,
     Back,
+    Drafts,
     /// Another file, and the lines in it.
     Open(Place),
     /// It has edits now, or has none any more.
@@ -121,6 +122,7 @@ pub struct Paper {
     pub doc: Doc,
     choice: Option<Offer>,
     discard: Option<(Offer, u64)>,
+    controls: recovery::Controls,
     /// The page whose link led here, and where “back” goes without one.
     pub via: Option<Entity<Paper>>,
     pub from: Option<Tab>,
@@ -280,6 +282,7 @@ impl Paper {
             doc: Doc::new(root, path),
             choice: None,
             discard: None,
+            controls: recovery::Controls::new(cx),
             via: None,
             from: None,
             as_text: false,
@@ -1054,6 +1057,8 @@ impl Paper {
     /// Its words are kept already; one that changes an old comment is done with it.
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.discard = None;
+        self.choice = None;
+        self.controls.pending = false;
         self.merge = None;
         let Some(field) = self.field.take() else {
             return;
@@ -1233,7 +1238,6 @@ impl Paper {
     fn bars(&self, form: Form, look: Look, cx: &mut Context<Self>) -> Vec<gpui::Div> {
         let doc = &self.doc;
         let mut out = vec![];
-        out.extend(self.draft_bar(look, cx));
         if doc.newer.is_some() {
             let theirs = act("take-theirs", tr::TAKE_ONE_ON_DISK.get(), false, look)
                 .on_click(cx.listener(|paper, _, window, cx| paper.choose(false, window, cx)));
@@ -2150,6 +2154,12 @@ impl Paper {
             self.editor(window, cx);
         }
         let head = self.head(form, wide, width, look, cx);
+        self.focus_draft(window, cx);
+        let short = window.viewport_size().height < px(230.);
+        let draft = self.draft_bar(look, short, cx);
+        if short && self.discard.is_some() && draft.is_some() {
+            return div().size_full().flex().flex_col().children(draft);
+        }
         let bars = self.bars(form, look, cx);
         let comparison = self.merge_bar(width, look, cx);
         let body = match form {
@@ -2238,10 +2248,32 @@ impl Paper {
             .flex()
             .flex_col()
             .child(head)
+            .children(draft)
             .children(bars)
             .children(comparison)
             .child(body)
     }
+}
+
+pub(super) fn draft_button(
+    id: &'static str,
+    words: &str,
+    strong: bool,
+    look: Look,
+    focus: &FocusHandle,
+    icon: Option<&str>,
+) -> gpui::Stateful<gpui::Div> {
+    let control = match icon {
+        Some(icon) => button(id.into(), icon, words, look).debug_selector(|| id.into()),
+        None => act(id, words, strong, look)
+            .role(gpui::Role::Button)
+            .aria_label(words.to_owned()),
+    };
+    control
+        .track_focus(focus)
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|s| s.border_color(look.focus))
 }
 
 /// A button with words. `strong`: it is what one would press.

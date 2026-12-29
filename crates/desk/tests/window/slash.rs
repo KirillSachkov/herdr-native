@@ -596,6 +596,98 @@ fn side(scene: &mut Scene) -> (String, u64) {
     (chat, scene.last.get())
 }
 
+#[gpui::test]
+fn a_proven_side_copy_must_still_be_current_when_the_success_arrives(cx: &mut TestAppContext) {
+    for changed in [false, true] {
+        let mut scene = field(cx, "claude", Head::default());
+        let (chat, to) = side(&mut scene);
+        let first = Row {
+            opening: 22,
+            original: Some(11),
+            status: Status::Idle,
+            ..scene.desk(|d| d.open().unwrap().clone())
+        };
+        scene.hear(vec![
+            Word::News(News::Created {
+                to,
+                opening: talk::wire::Opening {
+                    generation: 4,
+                    opening: 22,
+                    creating: None,
+                },
+                original: 11,
+            }),
+            Word::News(News::Rows {
+                revision: [4, 1],
+                rows: vec![first.clone()],
+                gone: vec![],
+            }),
+        ]);
+        if changed {
+            let other = Row {
+                opening: 23,
+                original: Some(12),
+                ..first
+            };
+            scene.hear(vec![Word::News(News::Rows {
+                revision: [4, 2],
+                rows: vec![other],
+                gone: vec![],
+            })]);
+        }
+        scene.hear(vec![Word::News(News::Reply { to, error: None })]);
+        let calls = scene.asked();
+        assert_eq!(
+            calls
+                .iter()
+                .any(|r| matches!(r, Request::Rename {chat:id,..} if id==&chat)),
+            !changed
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .any(|r| matches!(r, Request::Send {chat:id,..} if id==&chat)),
+            !changed
+        );
+        if changed {
+            scene.go(Page::Chat("a".into()));
+            assert_eq!(scene.field(), "/side Which file?");
+        }
+    }
+}
+
+#[gpui::test]
+fn an_unproved_side_copy_cannot_rename_or_send_to_another_clients_chat(cx: &mut TestAppContext) {
+    let mut scene = field(cx, "claude", Head::default());
+    let (chat, to) = side(&mut scene);
+    let other = Row {
+        opening: 22,
+        original: Some(11),
+        ..row(&chat, 2, Status::Idle)
+    };
+    scene.hear(vec![
+        Word::Away("offline".into()),
+        Word::Here,
+        Word::News(News::Rows {
+            rows: vec![row("a", 1, Status::Idle), other],
+            gone: vec![],
+            revision: [4, 1],
+        }),
+    ]);
+    scene.hear(vec![Word::News(News::Reply { to, error: None })]);
+    assert!(
+        !scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Rename { .. } | Request::Send { .. }))
+    );
+    scene.go(Page::Chat(chat.clone()));
+    scene.tell(&chat, Head::default());
+    assert!(scene.field().is_empty() && !scene.sees("park-draft"));
+    scene.go(Page::Chat("a".into()));
+    assert_eq!(scene.field(), "/side Which file?");
+}
+
 fn send_side(scene: &mut Scene, chat: &str, to: u64) -> Item {
     scene.hear(vec![Word::News(News::Reply { to, error: None })]);
     let question = requests(scene)

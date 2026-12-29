@@ -78,7 +78,7 @@ impl Model {
         {
             return false;
         }
-        self.secrets.claim = Some((self.ask)(Request::Secret {
+        self.secrets.claim = Some(self.request(Request::Secret {
             ticket: ticket.to_owned(),
             step: Step::Claim,
         }));

@@ -95,6 +95,53 @@ impl Scene {
 }
 
 #[gpui::test]
+fn a_refused_copy_keeps_its_first_attachment_out_of_an_occupied_chat(cx: &mut TestAppContext) {
+    let mut scene = scene(cx);
+    scene.press("copy-u3");
+    let chat = scene.copied(None);
+    let creation = scene.last.get();
+    scene.write("delivery");
+    scene.press("attach");
+    scene
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec!["/w/shop/cart.md".into()]));
+    scene.cx.run_until_parked();
+    scene.keys("enter");
+    let sent = scene.last.get();
+    assert!(sent > creation);
+    scene.write("newer");
+    let other = Row {
+        opening: 32,
+        original: Some(11),
+        status: Status::Idle,
+        copy: false,
+        ..scene.desk(|d| d.open().unwrap().clone())
+    };
+    scene.hear(vec![
+        Word::News(News::Rows {
+            revision: [4, 1],
+            rows: vec![other],
+            gone: vec![],
+        }),
+        Word::News(News::Reply {
+            to: creation,
+            error: Some(Refusal::Exists),
+        }),
+        Word::News(News::Reply {
+            to: sent,
+            error: Some(Refusal::Over),
+        }),
+    ]);
+    assert!(scene.desk(|d| d.row(&chat).is_some_and(|r| r.opening == 32)));
+    scene.go(Page::Chat(chat));
+    assert!(scene.field().is_empty() && !scene.sees("park-draft"));
+    scene.go(Page::New);
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "delivery\n\nnewer");
+    assert!(scene.sees("file: cart.md"));
+}
+
+#[gpui::test]
 fn a_message_is_said_anew_and_the_draft_stays(cx: &mut TestAppContext) {
     let mut scene = scene(cx);
     scene.write("half a thought");

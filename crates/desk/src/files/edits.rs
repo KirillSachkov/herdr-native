@@ -3,6 +3,12 @@
 
 mod transfer;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Recovery {
+    Restore,
+    Discard,
+}
+
 use crate::desk::Thread as Window;
 use crate::shell::popout::DraftOwner;
 use feed::lang::book as tr;
@@ -130,7 +136,21 @@ pub struct Disk {
     window: Option<Window>,
     waits: Arc<Mutex<HashMap<PathBuf, Option<Edit>>>>,
     writes: Arc<Mutex<()>>,
-    active: Arc<Mutex<HashMap<PathBuf, Arc<()>>>>,
+    active: Arc<Mutex<HashMap<PathBuf, Reservation>>>,
+}
+
+/// One private file. The worker holds this lock only across removal,
+/// from the last eligibility check until the result is known. The UI
+/// never waits on the filesystem.
+#[derive(Clone, Default)]
+pub(crate) struct Reservation {
+    removed: Arc<Mutex<bool>>,
+}
+
+impl Reservation {
+    pub(crate) fn wait(self) {
+        drop(self.removed.lock().expect("no panic with it held"));
+    }
 }
 
 impl Disk {
@@ -371,23 +391,43 @@ impl Edits {
         key
     }
 
+    #[cfg(test)]
     pub fn separate(&mut self, row: &Row) -> Rc<RefCell<Edits>> {
+        self.try_separate(row).ok().expect("no removal in progress")
+    }
+
+    pub(crate) fn try_separate(&mut self, row: &Row) -> Result<Rc<RefCell<Edits>>, Reservation> {
         self.windows.retain(|_, slot| {
             let edits = slot.borrow();
             Rc::strong_count(slot) > 1 || !edits.all.is_empty() || !edits.disk.idle()
         });
         let slot = self.window(self.key(row));
-        slot.borrow_mut().revision = Revision::default();
         {
-            let source = slot.borrow();
-            source
-                .disk
-                .active
-                .lock()
-                .expect("no panic with it held")
-                .retain(|path, _| !source.all.contains_key(path));
+            let mut source = slot.borrow_mut();
+            source.revision = Revision::default();
+            let reservations = source.disk.active.clone();
+            let mut active = reservations.lock().expect("no panic with it held");
+            let mut wait = None;
+            active.retain(|path, operation| {
+                if !source.all.contains_key(path) {
+                    // A restore already moved the edit. Leave its private
+                    // cleanup alone unless the user writes a newer edit.
+                    return true;
+                }
+                let Ok(removed) = operation.removed.try_lock() else {
+                    wait = Some(operation.clone());
+                    return true;
+                };
+                if *removed {
+                    source.all.remove(path);
+                }
+                false
+            });
+            if let Some(wait) = wait {
+                return Err(wait);
+            }
         }
-        slot
+        Ok(slot)
     }
 
     pub fn has_separate(&self, row: &Row) -> bool {

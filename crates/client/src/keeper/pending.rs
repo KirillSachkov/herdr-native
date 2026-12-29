@@ -2,13 +2,14 @@
 //! onwards even a failed write may have reached the engine. A reconnect
 //! or a silent peer can only cause a status read.
 use super::{Call, Duration, Instant, Refusal, Request, line};
-use talk::wire::{Operation, WindowCall};
+use talk::wire::{Opening, Operation, WindowCall};
 
 const SILENCE: Duration = Duration::from_secs(10);
 const LIMIT: Duration = Duration::from_secs(60);
 
 pub(super) struct Pending {
     pub call: Call,
+    target_opening: Option<Opening>,
     pub creating: Option<String>,
     /// The visible page may change while this close is in flight.
     pub closing_watch: Option<(String, u64)>,
@@ -23,7 +24,7 @@ pub(super) struct Pending {
 }
 
 impl Pending {
-    pub fn new(call: Call, start: Instant) -> Self {
+    pub fn new(call: Call, target_opening: Option<Opening>, start: Instant) -> Self {
         let creating = match &call.request {
             Request::New { chat, .. } => Some(chat.clone()),
             _ => None,
@@ -31,6 +32,7 @@ impl Pending {
         let deadline = call.request.needs_receipt().then_some(start + LIMIT);
         Self {
             call,
+            target_opening,
             creating,
             closing_watch: None,
             deadline,
@@ -100,6 +102,7 @@ impl Pending {
         line(&WindowCall {
             id: self.call.id,
             mark: Some(mark),
+            target_opening: self.target_opening.take(),
             request,
         })
     }
@@ -122,6 +125,7 @@ fn the_minute_is_counted_from_submission_even_across_reconnections() {
                 now: false,
             },
         },
+        None,
         start,
     );
     assert_eq!(

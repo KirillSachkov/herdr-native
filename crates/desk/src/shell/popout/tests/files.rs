@@ -1026,6 +1026,208 @@ fn a_folder_replacement_is_untouched_when_the_user_rescues_a_draft(cx: &mut Test
 }
 
 #[gpui::test]
+fn keyboard_and_spoken_actions_reach_the_last_copy_in_a_short_window(cx: &mut TestAppContext) {
+    rescue_by_keyboard(1., cx);
+}
+
+#[gpui::test]
+fn closed_window_controls_fit_at_maximum_zoom_in_both_languages(cx: &mut TestAppContext) {
+    for russian in [false, true] {
+        feed::lang::using(russian, || rescue_by_keyboard(3., cx));
+    }
+}
+
+fn rescue_by_keyboard(zoom: f32, cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let shop = tempfile::tempdir().unwrap();
+    let path = shop.path().join("cart.txt");
+    fs::write(&path, "order").unwrap();
+    for opened in 1..=6 {
+        let mut desk = Desktop::new(home.path(), shop.path(), opened, cx);
+        let mut other = desk.separate(cx);
+        cart(&mut other);
+        type_into(&mut other, &format!("copy {opened} "));
+        drop(other);
+        desk.close(cx);
+    }
+    let mut desk = Desktop::new(home.path(), shop.path(), 7, cx);
+    let top = &mut desk.top;
+    top.simulate_resize(size(px(560.), px(420.)));
+    top.update(|w, cx| {
+        cx.set_reduce_motion(true);
+        w.set_content_zoom(zoom, cx);
+    });
+    let visible = |top: &mut VisualTestContext, id: &'static str| {
+        let bounds = top
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        let room = top.update(|w, _| w.viewport_size());
+        assert!(
+            bounds.top() >= px(0.)
+                && bounds.left() >= px(0.)
+                && bounds.right() <= room.width
+                && bounds.bottom() <= room.height
+                && bounds.size.height > px(0.),
+            "{id}: {bounds:?} in {room:?}"
+        );
+    };
+    let handle = top.update(|w, _| w.window_handle());
+    assert!(top.test_window(handle).simulate_accessibility(true));
+    find_files(top);
+    keyboard(top, "tab");
+    visible(top, "closed-window-drafts");
+    assert_eq!(
+        focused_action(top)["aria"]["label"],
+        tr::CLOSED_WINDOW_DRAFTS.get()
+    );
+    keyboard(top, "enter");
+    let first = focused_action(top);
+    assert!(
+        first["aria"]["label"]
+            .as_str()
+            .unwrap()
+            .contains("cart.txt")
+    );
+    keyboard(top, "end");
+    let last = focused_action(top);
+    assert_ne!(first["aria"]["label"], last["aria"]["label"]);
+    assert!(last["aria"]["label"].as_str().unwrap().contains("cart.txt"));
+    visible(top, "closed-window-draft-5");
+    keyboard(top, "enter");
+    for id in [
+        "recover-file-draft",
+        "copy-window-draft",
+        "discard-window-draft",
+    ] {
+        visible(top, id);
+    }
+    assert_eq!(focused_action(top)["aria"]["label"], tr::RESTORE.get());
+    keyboard(top, "escape");
+    assert_eq!(last["aria"]["label"], focused_action(top)["aria"]["label"]);
+    keyboard(top, "up down enter");
+    keyboard(top, "tab");
+    let copy = focused_action(top);
+    assert_eq!(copy["aria"]["label"], tr::COPY_WINDOW_DRAFT.get());
+    top.test_window(handle)
+        .simulate_accessible_click(copy["accesskit_id"].as_str().unwrap().parse().unwrap());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| cx.read_from_clipboard().and_then(|i| i.text()))
+            .as_deref(),
+        Some("copy 6 order")
+    );
+    assert_eq!(
+        focused_action(top)["aria"]["label"],
+        tr::COPY_WINDOW_DRAFT.get()
+    );
+    keyboard(top, "tab");
+    assert_eq!(
+        focused_action(top)["aria"]["label"],
+        tr::DISCARD_WINDOW_DRAFT.get()
+    );
+    keyboard(top, "enter");
+    assert_eq!(focused_action(top)["aria"]["label"], tr::CANCEL.get());
+    for id in [
+        "cancel-discard-window-draft",
+        "confirm-discard-window-draft",
+    ] {
+        visible(top, id);
+    }
+    keyboard(top, "enter");
+    assert_eq!(
+        focused_action(top)["aria"]["label"],
+        tr::DISCARD_WINDOW_DRAFT.get()
+    );
+    keyboard(top, "space escape");
+    assert_eq!(
+        focused_action(top)["aria"]["label"],
+        tr::DISCARD_WINDOW_DRAFT.get()
+    );
+    keyboard(top, "enter tab space");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "order");
+    find_files(top);
+    keyboard(top, "tab enter end");
+    assert_ne!(last["aria"]["label"], focused_action(top)["aria"]["label"]);
+    keyboard(top, "enter tab enter");
+    assert_eq!(
+        cx.update(|cx| cx.read_from_clipboard().and_then(|i| i.text()))
+            .as_deref(),
+        Some("copy 5 order")
+    );
+    keyboard(top, "shift-tab enter");
+    assert!(top.debug_bounds("paper-save").is_some());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "order");
+    desk.close(cx);
+}
+
+fn keyboard(top: &mut VisualTestContext, keys: &str) {
+    for key in keys.split_whitespace() {
+        top.simulate_keystrokes(key);
+        // GPUI activates focused buttons on release. The test input
+        // helper above only dispatches the down event.
+        top.update(|w, cx| {
+            let keystroke = gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
+            w.dispatch_event(
+                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                cx,
+            );
+        });
+        top.run_until_parked();
+    }
+}
+
+fn find_files(top: &mut VisualTestContext) {
+    keyboard(
+        top,
+        if cfg!(target_os = "macos") {
+            "cmd-p"
+        } else {
+            "ctrl-p"
+        },
+    );
+}
+
+#[track_caller]
+fn focused_action(top: &mut VisualTestContext) -> serde_json::Value {
+    let tree: serde_json::Value = top.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap()
+    });
+    let focus = tree["gpui_focus"].as_str().expect("a focused control");
+    let action = &tree["nodes"][focus];
+    let aria = &action["aria"];
+    assert_eq!(aria["role"], "Button", "{aria}");
+    assert!(
+        aria["on_action"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "Click")
+    );
+    action.clone()
+}
+
+#[gpui::test]
+fn a_failed_file_draft_scan_can_be_retried_without_a_mouse(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let shop = tempfile::tempdir().unwrap();
+    let edits = home.path().join("edits");
+    fs::write(&edits, "busy").unwrap();
+    let mut desk = Desktop::new(home.path(), shop.path(), 1, cx);
+    let handle = desk.top.update(|w, _| w.window_handle());
+    assert!(desk.top.test_window(handle).simulate_accessibility(true));
+    find_files(&mut desk.top);
+    assert_eq!(
+        focused_action(&mut desk.top)["aria"]["label"],
+        tr::TRY_AGAIN.get()
+    );
+    fs::remove_file(edits).unwrap();
+    keyboard(&mut desk.top, "enter");
+    assert!(desk.top.debug_bounds("files-search").is_some());
+    desk.close(cx);
+}
+
+#[gpui::test]
 fn choosing_one_of_two_closed_windows_with_the_same_path_only_changes_that_draft(
     cx: &mut TestAppContext,
 ) {

@@ -153,7 +153,7 @@ impl Model {
 
     fn request_rewind(&mut self, chat: &str, action: Action) -> Ticket {
         let tag = self.next_review_tag();
-        let request = (self.ask)(Request::Review {
+        let request = self.request(Request::Review {
             chat: chat.into(),
             tag,
             action,

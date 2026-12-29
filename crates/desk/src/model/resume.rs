@@ -66,7 +66,7 @@ impl Model {
                 self.resume.skipped.push(choice.title);
                 continue;
             }
-            let id = (self.ask)(Request::ResumeInterrupted {
+            let id = self.request(Request::ResumeInterrupted {
                 chat: choice.chat,
                 expected: Box::new(choice.expected),
                 ticket: new_id(),

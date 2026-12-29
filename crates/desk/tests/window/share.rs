@@ -94,6 +94,26 @@ fn the_preview_is_separate_and_only_reviews_the_exact_recipient(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn reviewing_a_recipient_does_not_authorize_a_reopened_chat(cx: &mut TestAppContext) {
+    let b = Row {
+        opening: 3,
+        ..row("b", 2, Status::Idle)
+    };
+    let mut s = scene(cx, vec![row("a", 1, Status::Idle), b.clone()]);
+    s.press("share-button");
+    s.frame(240);
+    s.press("share-choice-0");
+    s.press("share-choice-1");
+    s.rows(vec![Row { opening: 4, ..b }], &[]);
+    confirm(&mut s);
+    let requests = outgoing(&mut s);
+    assert!(
+        matches!(requests.as_slice(), [Request::Schedule{chat,..}] if chat=="a"),
+        "{requests:?}"
+    );
+}
+
+#[gpui::test]
 fn new_chats_wait_for_their_own_receipt_before_getting_identical_text(cx: &mut TestAppContext) {
     let mut s = scene(cx, vec![row("a", 1, Status::Idle)]);
     s.keys("cmd-shift-p");

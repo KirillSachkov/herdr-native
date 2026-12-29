@@ -33,8 +33,8 @@ pub struct RemoteWatch {
 }
 
 /// Grows when an older side could not follow.
-// A desktop close is conditional on the opening the person saw.
-pub const VERSION: u32 = 57;
+// Older engines would ignore the destination of a desktop submission.
+pub const VERSION: u32 = 58;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,6 +53,22 @@ pub struct Opening {
     /// own still-pending creation. Reconnecting invalidates this proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creating: Option<u64>,
+}
+
+impl Opening {
+    pub fn matches(
+        self,
+        generation: u64,
+        opening: u64,
+        creator: Option<(u64, u64)>,
+        client: u64,
+    ) -> bool {
+        self.generation == generation
+            && match self.creating {
+                Some(call) => self.opening == 0 && creator == Some((client, call)),
+                None => self.opening != 0 && self.opening == opening,
+            }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +135,10 @@ pub struct WindowCall {
     pub id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<Operation>,
+    /// The chat seen when composing, or the source when copying. Other
+    /// clients can still explicitly send by id, including to a closed chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_opening: Option<Opening>,
     #[serde(flatten)]
     pub request: Request,
 }
@@ -576,6 +596,19 @@ pub enum Request {
 }
 
 impl Request {
+    pub fn submission_target(&self) -> Option<&str> {
+        match self {
+            Self::Send { chat, .. }
+            | Self::Pass { chat, .. }
+            | Self::Schedule { chat, .. }
+            | Self::Rewrite { chat, .. }
+            // A side question also supplies the copy's title.
+            | Self::Rename { chat, .. }
+            | Self::Copy { of: chat, .. } => Some(chat),
+            _ => None,
+        }
+    }
+
     pub fn closing(&self) -> Option<&str> {
         match self {
             Self::Close { chat } | Self::StopAndClose { chat, .. } | Self::CloseIf { chat, .. } => {
@@ -642,6 +675,13 @@ pub enum News {
     },
     Printed {
         result: Result<String, String>,
+    },
+    /// Private evidence of the original row, before the creation's
+    /// positive reply. A receipt can recover it while this engine lives.
+    Created {
+        to: u64,
+        opening: Opening,
+        original: Time,
     },
     Reply {
         to: u64,
@@ -1152,6 +1192,47 @@ impl AgentRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_optional_destination_never_shadows_a_flat_close_condition() {
+        let close = r#"{"id":7,"do":"close_if","chat":"shop","generation":2,"opening":4,"copy":false,"mode":"close"}"#;
+        let expected = Opening {
+            generation: 2,
+            opening: 4,
+            creating: None,
+        };
+        let packet: WindowCall = serde_json::from_str(close).unwrap();
+        assert_eq!(packet.target_opening, None);
+        assert_eq!(serde_json::to_string(&packet).unwrap(), close);
+        assert!(
+            matches!(packet.request, Request::CloseIf {expected: actual, ..} if actual == expected)
+        );
+        let original: Call = serde_json::from_str(close).unwrap();
+        assert_eq!(original.request, packet.request);
+        let plain = Call {
+            id: 8,
+            request: Request::Send {
+                chat: "shop".into(),
+                message: Message {
+                    text: "words".into(),
+                    ..Default::default()
+                },
+                now: false,
+            },
+        };
+        let direct = serde_json::to_string(&plain).unwrap();
+        let mut guarded: WindowCall = serde_json::from_str(&direct).unwrap();
+        assert_eq!(serde_json::to_string(&guarded).unwrap(), direct);
+        guarded.target_opening = Some(expected);
+        let json = serde_json::to_string(&guarded).unwrap();
+        assert_eq!(
+            serde_json::from_str::<WindowCall>(&json)
+                .unwrap()
+                .target_opening,
+            Some(expected)
+        );
+        assert_eq!(serde_json::from_str::<Call>(&json).unwrap(), plain);
+    }
 
     #[test]
     fn a_project_is_in_the_list_or_out_of_it() {

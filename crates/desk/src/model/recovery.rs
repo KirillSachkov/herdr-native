@@ -42,7 +42,7 @@ impl Model {
             ..Row::default()
         });
         if !self.recovering() {
-            let id = (self.ask)(Request::Recover {
+            let id = self.request(Request::Recover {
                 past: Box::new(past),
             });
             self.asked.insert(id, Asked::Recover(old));

@@ -70,6 +70,7 @@ const FOUND: usize = 200;
 enum Flush<'a> {
     Frame,
     Save,
+    Whole { id: &'a str, page: &'a News },
     Close { id: &'a str, keep_at: Option<Time> },
 }
 
@@ -1210,12 +1211,11 @@ impl Engine {
         // for this read and its receipt must share the same transaction.
         chat.update();
         // A quiet paged chat may release its items immediately after saving.
-        let news = (!chat.watchers.is_empty()).then(|| whole(id, chat, None));
-        self.save()?;
-        if let Some(news) = news {
-            self.clients.tell_all(&self.chats[id].watchers, &news);
+        if chat.watchers.is_empty() {
+            return self.save();
         }
-        Ok(())
+        let page = whole(id, chat, None);
+        self.flush(Flush::Whole { id, page: &page })
     }
 
     fn listen(&mut self, agent: Agent, folder: &str, asks: Asks) -> Result<()> {
@@ -1566,6 +1566,7 @@ impl Engine {
                 id: 0,
                 request,
                 mark: None,
+                target_opening: None,
             },
             vec![],
         )
@@ -1581,6 +1582,7 @@ impl Engine {
             id: to,
             mark,
             request,
+            ..
         } = call;
         if let Request::Hello { version } = request {
             if let Some(client) = self.clients.get(client) {
@@ -1681,7 +1683,7 @@ impl Engine {
             {
                 return Ok(Some(Refusal::Exists));
             }
-            Request::Receipt { of } => return Ok(self.receipt(client, *of)),
+            Request::Receipt { of } => return Ok(self.receipt(client, to, *of)),
             Request::PhoneDo { .. } => unreachable!(),
             Request::PhoneTheme { palette } => {
                 self.phone.theme(*palette);
@@ -2313,13 +2315,8 @@ impl Engine {
                 ..
             } = request
             {
-                let same = expected.generation == self.revision[0]
-                    && match expected.creating {
-                        Some(call) => {
-                            expected.opening == 0 && chat.created_by == Some((client, call))
-                        }
-                        None => expected.opening == chat.opening,
-                    };
+                let same =
+                    expected.matches(self.revision[0], chat.opening, chat.created_by, client);
                 let protected = mode == CloseMode::Sweep
                     && (!copy
                         || chat.watchers.iter().any(|id| *id != client)
@@ -2360,6 +2357,23 @@ impl Engine {
         };
         if matches!(request, Request::Copy { .. } | Request::New { .. }) {
             chat.created_by = Some((client, to));
+            if let Some(mark) = mark {
+                let opening = talk::wire::Opening {
+                    generation: self.revision[0],
+                    opening: chat.opening,
+                    creating: None,
+                };
+                let original = chat.kept.created;
+                self.receipts.created.insert(mark, (opening, original));
+                self.replies.push((
+                    client,
+                    News::Created {
+                        to,
+                        opening,
+                        original,
+                    },
+                ));
+            }
         }
         // Check after the folder worker, the latest session read and the
         // other-program probe. Never reopen a closed chat for a batch.
@@ -2898,6 +2912,12 @@ impl Engine {
         match how {
             Flush::Frame => {}
             Flush::Save => self.commit_changes(None)?,
+            Flush::Whole { id, page } => {
+                self.commit_changes(None)?;
+                // The first row back from a terminal must already have
+                // its full history, just like rows following a delta.
+                self.clients.tell_all(&self.chats[id].watchers, page);
+            }
             Flush::Close { id, keep_at } => self.commit_changes(Some((id, keep_at)))?,
         }
         let rows: Vec<_> = pending

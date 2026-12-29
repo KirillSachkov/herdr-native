@@ -40,7 +40,7 @@ impl Model {
         } else {
             // Read only the chosen message. Do not fetch a page of tool
             // output, move the viewport or reuse the one-line index text.
-            let id = (self.ask)(Request::History {
+            let id = self.request(Request::History {
                 chat: chat.into(),
                 read: read.clone(),
             });

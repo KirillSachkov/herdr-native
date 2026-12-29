@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
-use talk::wire::{Call, News, Refusal, Request, VERSION};
+use talk::wire::{Call, News, Opening, Refusal, Request, VERSION};
 mod pending;
 use pending::Pending;
 
@@ -43,7 +43,7 @@ pub enum Word {
 }
 
 enum In {
-    Asked(Call, Instant),
+    Asked(Call, Option<Opening>, Instant),
     /// From the connection of this number.
     Told(u64, News),
     Lost(u64),
@@ -66,7 +66,7 @@ impl Client {
         start: impl Fn() -> Result<()> + Send + 'static,
         heard: impl Fn(Word) + Send + 'static,
     ) -> Self {
-        Self::connect(home, start, heard, true)
+        Self::connect(home, start, heard, Mode::Automatic)
     }
 
     /// The desktop manages its visible subscriptions explicitly. Viewing
@@ -76,14 +76,14 @@ impl Client {
         start: impl Fn() -> Result<()> + Send + 'static,
         heard: impl Fn(Word) + Send + 'static,
     ) -> Self {
-        Self::connect(home, start, heard, false)
+        Self::connect(home, start, heard, Mode::Window)
     }
 
     fn connect(
         home: Home,
         start: impl Fn() -> Result<()> + Send + 'static,
         heard: impl Fn(Word) + Send + 'static,
-        pause_on_viewing: bool,
+        mode: Mode,
     ) -> Self {
         let (to_keeper, inbox) = mpsc::channel();
         let keeper = Keeper {
@@ -96,7 +96,7 @@ impl Client {
             created: None,
             probe: u64::MAX,
             watched: BTreeMap::new(),
-            pause_on_viewing,
+            mode,
             number: 0,
             here: false,
             retry: RETRY,
@@ -110,10 +110,16 @@ impl Client {
 
     /// The number that [`News::Reply`] will name.
     pub fn ask(&self, request: Request) -> u64 {
+        self.ask_at(request, None)
+    }
+
+    /// Keep a desktop submission tied to the opening seen by its caller,
+    /// even if the keeper has already received a later list.
+    pub fn ask_at(&self, request: Request, target: Option<Opening>) -> u64 {
         let id = self.last.fetch_add(1, Relaxed) + 1;
         let _ = self
             .to_keeper
-            .send(In::Asked(Call { id, request }, Instant::now()));
+            .send(In::Asked(Call { id, request }, target, Instant::now()));
         id
     }
 }
@@ -147,6 +153,12 @@ impl Follow {
     }
 }
 
+#[derive(PartialEq)]
+enum Mode {
+    Automatic,
+    Window,
+}
+
 struct Keeper {
     home: Home,
     start: Box<dyn Fn() -> Result<()> + Send>,
@@ -158,7 +170,7 @@ struct Keeper {
     created: Option<String>,
     probe: u64,
     watched: BTreeMap<String, Follow>,
-    pause_on_viewing: bool,
+    mode: Mode,
     /// Of the connection, for the late words of the one before.
     number: u64,
     /// It has said something: one that is just ending can still be connected to.
@@ -175,11 +187,11 @@ impl Keeper {
         loop {
             let input = self.next(inbox, &mut stream, due);
             let goes_on = match input {
-                In::Asked(call, start) => {
+                In::Asked(call, target, start) => {
                     if !self.here && !can_wait(&call, &self.heard) {
                         continue;
                     }
-                    let mut changes = self.remember(call, start);
+                    let mut changes = self.remember(call, target, start);
                     if !self.here || self.asked.back().unwrap().expired(Instant::now()).is_some() {
                         continue;
                     }
@@ -285,11 +297,11 @@ impl Keeper {
         }
     }
 
-    fn remember(&mut self, call: Call, start: Instant) -> Vec<u8> {
+    fn remember(&mut self, call: Call, target: Option<Opening>, start: Instant) -> Vec<u8> {
         let mut changes = Vec::new();
-        let mut pending = Pending::new(call, start);
+        let mut pending = Pending::new(call, target, start);
         match &pending.call.request {
-            Request::Viewing { chat } if self.pause_on_viewing => {
+            Request::Viewing { chat } if self.mode == Mode::Automatic => {
                 for (id, follow) in &mut self.watched {
                     let pause = chat.as_ref() != Some(id);
                     if follow.paused != pause {
@@ -398,6 +410,23 @@ impl Keeper {
             }
             _ => {}
         }
+        if let News::Created {
+            to,
+            opening,
+            original,
+        } = news
+        {
+            // A probe has a connection-local number. The window knows
+            // only the original New or Copy ticket, even on reconnect.
+            if let Some(pending) = self.asked.iter().find(|p| p.answers(self.number, to)) {
+                (self.heard)(Word::News(News::Created {
+                    to: pending.call.id,
+                    opening,
+                    original,
+                }));
+            }
+            return true;
+        }
         let News::Reply { to, error } = news else {
             (self.heard)(Word::News(news));
             return true;
@@ -415,7 +444,9 @@ impl Keeper {
             // Only our own immediately preceding creation makes a repeated
             // New harmless. Another window's thread must remain a refusal.
             (_, Some(Refusal::Exists))
-                if pending.creating.is_some() && self.created == pending.creating =>
+                if self.mode == Mode::Automatic
+                    && pending.creating.is_some()
+                    && self.created == pending.creating =>
             {
                 None
             }
@@ -503,8 +534,8 @@ impl Keeper {
                 break;
             }
             match inbox.recv_timeout(wake - now) {
-                Ok(In::Asked(call, start)) if can_wait(&call, &self.heard) => {
-                    self.remember(call, start);
+                Ok(In::Asked(call, target, start)) if can_wait(&call, &self.heard) => {
+                    self.remember(call, target, start);
                 }
                 Ok(In::Close) | Err(RecvTimeoutError::Disconnected) => return false,
                 Err(RecvTimeoutError::Timeout) => continue,

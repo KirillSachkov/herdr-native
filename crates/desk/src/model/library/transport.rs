@@ -138,7 +138,7 @@ impl Model {
         }
         let read = Feed::history_request(Cursor::First);
         let ticket = read.ticket;
-        let request = (self.ask)(Request::History {
+        let request = self.request(Request::History {
             chat: row.chat.clone(),
             read,
         });
@@ -197,10 +197,13 @@ impl Model {
                     let read = Feed::history_request(cursor);
                     out.copy = Some(copy);
                     out.ticket = read.ticket;
-                    out.request = (m.ask)(Request::History {
-                        chat: out.row.chat.clone(),
-                        read,
-                    });
+                    out.request = (m.transport)(
+                        Request::History {
+                            chat: out.row.chat.clone(),
+                            read,
+                        },
+                        None,
+                    );
                 } else {
                     let path = m.exporting.take().unwrap().path;
                     m.finish_export(cx, move || disk::export(&path, &copy))

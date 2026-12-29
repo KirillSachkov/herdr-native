@@ -31,7 +31,17 @@ pub(crate) struct Recipient {
     agent: String,
 }
 
+impl Recipient {
+    pub(crate) fn new(folder: String, agent: String) -> Self {
+        Self { folder, agent }
+    }
+}
+
 impl Parked {
+    pub(crate) fn bind(&mut self, owner: DraftOwner) {
+        self.owner = Some(owner.for_agent(&self.agent));
+    }
+
     pub(crate) fn message(folder: String, agent: String, draft: Draft, chips: Vec<Chip>) -> Self {
         Self {
             chips,
@@ -165,10 +175,9 @@ impl crate::desk::Kept {
         let (_, draft) = self.drafts.remove(at);
         let chips = self.chips.remove(&chat).unwrap_or_default();
         let mut saved = Parked::new(chat, to.folder, to.agent, draft);
-        saved.owner = self
-            .draft_owners
-            .remove(&saved.chat)
-            .map(DraftOwner::private);
+        if let Some(owner) = self.draft_owners.remove(&saved.chat) {
+            saved.bind(if first { owner } else { owner.private() });
+        }
         saved.first = first;
         saved.chips = chips;
         self.parked.push(saved);

@@ -148,8 +148,9 @@ fn recording_model(
     });
     cx.new(|cx| {
         let id = Cell::new(0);
-        let mut m = Model::with_initial(
-            move |request| {
+        let mut m = Model::with_transport(
+            move |request, target| {
+                assert_eq!(request.submission_target().is_some(), target.is_some());
                 calls.borrow_mut().push(request);
                 id.set(id.get() + 1);
                 id.get()
@@ -169,7 +170,8 @@ fn recording_model(
                 tx,
             });
             Link {
-                send: Box::new(move |r| {
+                send: Box::new(move |r, target| {
+                    assert_eq!(r.submission_target().is_some(), target.is_some());
                     let mut log = commands.borrow_mut();
                     log.push(r);
                     log.len() as u64

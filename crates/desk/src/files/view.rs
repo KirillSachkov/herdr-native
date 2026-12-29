@@ -29,10 +29,21 @@ use std::rc::Rc;
 use std::time::Duration;
 use talk::How;
 use talk::wire::{Hit, Request};
+mod drafts;
 
 actions!(
     files,
-    [Up, Down, Take, EndSearch, EarlierPage, LaterPage, AllPages]
+    [
+        Up,
+        Down,
+        Take,
+        EndSearch,
+        DraftTab,
+        LeaveDrafts,
+        EarlierPage,
+        LaterPage,
+        AllPages
+    ]
 );
 
 /// Checkouts whose open file stays ready.
@@ -56,6 +67,8 @@ pub fn keys(cx: &mut App) {
         KeyBinding::new("down", Down, within),
         KeyBinding::new("enter", Take, within),
         KeyBinding::new("escape", EndSearch, within),
+        KeyBinding::new("tab", DraftTab, within),
+        KeyBinding::new("escape", LeaveDrafts, Some("DraftRecovery")),
         KeyBinding::new("left", EarlierPage, Some("Pdf")),
         KeyBinding::new("right", LaterPage, Some("Pdf")),
         KeyBinding::new("escape", AllPages, Some("Pdf")),
@@ -132,6 +145,7 @@ pub struct FilesView {
     edits: Rc<RefCell<Edits>>,
     delayed: Option<DelayedOpen>,
     show_drafts: bool,
+    navigation: drafts::Navigation,
     _close: gpui::Subscription,
     /// Those looked at last are at the end.
     trees: Trees,
@@ -276,6 +290,7 @@ impl FilesView {
             edits,
             delayed: None,
             show_drafts: false,
+            navigation: drafts::Navigation::new(cx),
             _close: close,
             trees: Trees::default(),
             stamp: 0,
@@ -304,11 +319,11 @@ impl FilesView {
         self.shown.iter().find(|s| s.0 == *root).map(|s| &s.1)
     }
 
-    /// The keyboard is somewhere in it. Without an open file only the search has it:
-    /// one who looks through the tree writes to the agent all the same.
+    /// Browsing the tree alone leaves the keyboard in the composer.
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
         self.remote.focused(window, cx)
             || self.search.focus_handle(cx).is_focused(window)
+            || self.navigation.focused(window)
             || self.paper().is_some() && self.focus.contains_focused(window, cx)
     }
 
@@ -384,6 +399,9 @@ impl FilesView {
         } else if root.is_some() && self.fresh.is_none() {
             self.renew(window, cx);
             self.fresh = Some(self.keep_fresh(window, cx));
+        }
+        if on && self.navigation.retry.is_focused(window) {
+            self.search.focus_handle(cx).focus(window, cx);
         }
         self.take_found(cx);
         if let Some(request) = delayed {
@@ -582,8 +600,13 @@ impl FilesView {
             return self.remote.find(window, cx);
         }
         self.close(cx);
+        self.show_drafts = false;
         self.end_search(window, cx);
-        self.search.focus_handle(cx).focus(window, cx);
+        if self.edits.borrow().failed() {
+            self.navigation.retry.focus(window, cx);
+        } else {
+            self.search.focus_handle(cx).focus(window, cx);
+        }
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -804,7 +827,7 @@ impl FilesView {
         }
         // The file has the keyboard, not its text: the key that closes closes it,
         // and a stray letter changes nothing.
-        if focus {
+        if focus && !self.paper().is_some_and(|p| p.read(cx).selecting_draft()) {
             self.focus.focus(window, cx);
         }
         self.tell_open(cx);
@@ -935,6 +958,13 @@ impl FilesView {
                 }
             }
             Told::Back => self.back(window, cx),
+            Told::Drafts => {
+                if self.paper() == Some(paper) {
+                    self.close(cx);
+                    self.show_drafts = true;
+                    self.move_draft("return", window, cx);
+                }
+            }
             Told::Open(place) => {
                 if self.paper() != Some(paper) {
                     return;
@@ -1262,155 +1292,57 @@ impl FilesView {
             .children(send)
     }
 
-    fn open_draft(
-        &mut self,
-        path: &str,
-        choice: &Offer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(root) = &self.seen else { return };
-        let model = self.model.read(cx);
-        let full = Doc::new(root, path).full;
-        if !self.show_drafts
-            || !window.is_window_active()
-            || !self.visible(cx)
-            || model.root().as_ref() != Some(root)
-            || self
-                .edits
-                .borrow()
-                .offer(root, &full, Some(choice), model)
-                .as_ref()
-                != Some(choice)
-        {
-            return;
+    fn browser(&mut self, look: Look, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let short = window.viewport_size().height < px(300.);
+        let drafts = self.drafts(look, short, cx);
+        if short && self.show_drafts {
+            return div().size_full().flex().flex_col().children(drafts);
         }
-        self.show_drafts = false;
-        self.end_search(window, cx);
-        // A missing file has no leaf. A directory replacing a file must
-        // open the draft controls rather than expand in the tree.
-        self.show(
-            Ask {
-                place: feed::places::Place::file(path.into(), None),
-                source: None,
-                from: None,
-            },
-            None,
-            false,
-            window,
-            cx,
-        );
-        if let Some(paper) = self.papers.get(&full) {
-            paper.update(cx, |p, cx| p.select_draft(choice.clone(), cx));
-        }
-    }
-
-    fn drafts(&mut self, look: Look, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let root = self.seen.as_deref()?;
-        let model = self.model.read(cx);
-        if !self.edits.borrow().has_closed(root, model) {
-            self.show_drafts = false;
-            return None;
-        }
-        let toggle = super::paper::act(
-            "closed-window-drafts",
-            tr::CLOSED_WINDOW_DRAFTS.get(),
-            self.show_drafts,
-            look,
-        )
-        .on_click(cx.listener(|view, _, _, cx| {
-            view.show_drafts = !view.show_drafts;
-            cx.notify();
-        }));
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .mx(px(8.))
-            .mb(px(6.))
-            .child(toggle);
-        if self.show_drafts {
-            let items = self.edits.borrow().choices(root, model);
-            let folder = PathBuf::from(root);
-            let height = ROW * items.len().min(5) as f32;
-            let sizes = Rc::new(vec![size(px(0.), px(ROW)); items.len()]);
-            let list = v_virtual_list(
-                cx.entity(),
-                "draft-paths",
-                sizes,
-                move |_: &mut Self, range, _, cx| {
-                    range
-                        .filter_map(|index| {
-                            let (path, offer) = items.get(index)?.clone();
-                            let title = talk::one_line(&path);
-                            let label = offer.label();
-                            let tip = offer.details(&folder.join(&path));
-                            Some(
-                                div()
-                                    .id(("closed-window-draft", index))
-                                    .debug_selector(|| format!("closed-window-draft-{index}"))
-                                    .flex()
-                                    .items_center()
-                                    .h(px(ROW))
-                                    .px(px(6.))
-                                    .rounded(px(6.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(look.hover))
-                                    .text_size(px(SMALL))
-                                    .tooltip(feed::says(tip))
-                                    .gap(px(6.))
-                                    .child(div().flex_1().min_w_0().truncate().child(title))
-                                    .child(div().flex_none().text_color(look.dim).child(label))
-                                    .on_click(cx.listener(move |view, _, window, cx| {
-                                        view.open_draft(&path, &offer, window, cx)
-                                    }))
-                                    .into_any_element(),
-                            )
-                        })
-                        .collect()
-                },
-            );
-            panel = panel.child(div().h(px(height)).child(list.size_full()));
-        }
-        Some(panel)
-    }
-
-    fn browser(&mut self, look: Look, cx: &mut Context<Self>) -> gpui::Div {
         let lines = self.lines(cx);
         self.at = self.at.min(self.found.choices().saturating_sub(1));
         let title = self.title(look, cx);
-        let field = div()
-            .id("files-search")
-            .debug_selector(|| "files-search".into())
-            .key_context("FilesSearch")
-            .on_action(cx.listener(|view, _: &Up, _, cx| view.step(-1, cx)))
-            .on_action(cx.listener(|view, _: &Down, _, cx| view.step(1, cx)))
-            .on_action(cx.listener(|view, _: &Take, window, cx| {
-                let line = view.lines(cx).get(view.at).cloned();
-                if let Some(line) = line.filter(|_| view.searches()) {
-                    view.take(&line, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|view, _: &EndSearch, window, cx| {
-                view.end_search(window, cx);
-                match view.paper() {
-                    Some(_) => view.focus.focus(window, cx),
-                    None => view.model.update(cx, |_, cx| cx.emit(Happened::Field)),
-                }
-            }))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .h(px(30.))
-            .mx(px(8.))
-            .mb(px(6.))
-            .px(px(8.))
-            .rounded(px(7.))
-            .bg(look.hover)
-            .text_size(px(12.5))
-            .child(icon("search", 13., look.dim))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.search)));
+        let field =
+            div()
+                .id("files-search")
+                .debug_selector(|| "files-search".into())
+                .key_context("FilesSearch")
+                .on_action(cx.listener(|view, _: &DraftTab, window, cx| {
+                    if view.seen.as_ref().is_some_and(|root| {
+                        view.edits.borrow().has_closed(root, view.model.read(cx))
+                    }) {
+                        view.navigation.toggle.focus(window, cx);
+                    } else {
+                        cx.propagate();
+                    }
+                }))
+                .on_action(cx.listener(|view, _: &Up, _, cx| view.step(-1, cx)))
+                .on_action(cx.listener(|view, _: &Down, _, cx| view.step(1, cx)))
+                .on_action(cx.listener(|view, _: &Take, window, cx| {
+                    let line = view.lines(cx).get(view.at).cloned();
+                    if let Some(line) = line.filter(|_| view.searches()) {
+                        view.take(&line, window, cx);
+                    }
+                }))
+                .on_action(cx.listener(|view, _: &EndSearch, window, cx| {
+                    view.end_search(window, cx);
+                    match view.paper() {
+                        Some(_) => view.focus.focus(window, cx),
+                        None => view.model.update(cx, |_, cx| cx.emit(Happened::Field)),
+                    }
+                }))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .h(px(30.))
+                .mx(px(8.))
+                .mb(px(6.))
+                .px(px(8.))
+                .rounded(px(7.))
+                .bg(look.hover)
+                .text_size(px(12.5))
+                .child(icon("search", 13., look.dim))
+                .child(div().flex_1().min_w_0().child(Input::new(&self.search)));
         let body = match lines.is_empty() {
             true => {
                 let tree = self.seen.as_ref().and_then(|root| self.trees.get(root));
@@ -1469,9 +1401,9 @@ impl FilesView {
             .size_full()
             .flex()
             .flex_col()
-            .child(title)
+            .when(!short || drafts.is_none(), |d| d.child(title))
             .child(field)
-            .children(self.drafts(look, cx))
+            .children(drafts)
             .child(body)
     }
 }
@@ -1505,6 +1437,7 @@ impl Render for FilesView {
                 },
             )
             .size_full()
+            .max_w(px(room.max(0.)))
             .text_size(px(13.))
             .text_color(look.text)
             .on_drop(|_: &ExternalPaths, _, _| {});
@@ -1519,13 +1452,23 @@ impl Render for FilesView {
         }
         if let Some(reason) = self.edits.borrow().unavailable() {
             let retry = self.edits.borrow().failed().then(|| {
-                super::paper::act("retry-file-drafts", tr::TRY_AGAIN.get(), true, look).on_click(
-                    cx.listener(|view, _, _, cx| {
-                        if view.edits.borrow().failed() {
-                            view.model.update(cx, |m, cx| m.load_file_edits(cx));
-                        }
-                    }),
+                super::paper::draft_button(
+                    "retry-file-drafts",
+                    tr::TRY_AGAIN.get(),
+                    true,
+                    look,
+                    &self.navigation.retry,
+                    None,
                 )
+                .key_context("DraftRecovery")
+                .on_action(cx.listener(|view, _: &LeaveDrafts, _, cx| {
+                    view.model.update(cx, |_, cx| cx.emit(Happened::Field))
+                }))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if view.edits.borrow().failed() {
+                        view.model.update(cx, |m, cx| m.load_file_edits(cx));
+                    }
+                }))
             });
             return view.child(
                 div()
@@ -1536,7 +1479,15 @@ impl Render for FilesView {
                     .size_full()
                     .p(px(12.))
                     .gap(px(8.))
-                    .child(reason)
+                    .child(
+                        div()
+                            .id("scan-failure")
+                            .max_w_full()
+                            .when(window.viewport_size().height < px(240.), |d| {
+                                d.truncate().tooltip(feed::says(reason.clone()))
+                            })
+                            .child(reason),
+                    )
                     .children(retry),
             );
         }
@@ -1545,7 +1496,7 @@ impl Render for FilesView {
             return view.child(empty(words.into(), look));
         }
         let Some(paper) = paper else {
-            return view.child(self.browser(look, cx));
+            return view.child(self.browser(look, window, cx));
         };
         let wide = width >= WIDE;
         let file = paper.update(cx, |paper, cx| {
@@ -1596,7 +1547,7 @@ impl Render for FilesView {
                     .flex_none()
                     .border_l_1()
                     .border_color(look.border)
-                    .child(self.browser(look, cx)),
+                    .child(self.browser(look, window, cx)),
             )
     }
 }

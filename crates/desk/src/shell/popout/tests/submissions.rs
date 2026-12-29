@@ -38,10 +38,20 @@ fn child(
     top: &mut VisualTestContext,
     cx: &mut TestAppContext,
 ) -> (Peer, VisualTestContext) {
+    child_with(model, peers, top, cx, empty_thread())
+}
+
+fn child_with(
+    model: &Entity<Model>,
+    peers: &RefCell<Vec<Peer>>,
+    top: &mut VisualTestContext,
+    cx: &mut TestAppContext,
+    batch: Vec<Word>,
+) -> (Peer, VisualTestContext) {
     show(top, "row-a");
     let handle = window(model, "a", cx);
     let peer = peers.borrow().last().unwrap().clone();
-    for word in empty_thread() {
+    for word in batch {
         peer.tx.try_send(word).unwrap();
     }
     activate(handle, cx);
@@ -163,6 +173,55 @@ fn recover(after: Outcome, cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_separate_window_cannot_copy_the_latest_opening_seen_only_by_the_main_window(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let peers = Rc::new(RefCell::new(Vec::new()));
+    let calls = Rc::default();
+    let model = recording_model(
+        theme(),
+        temp.path().join("window.json"),
+        peers.clone(),
+        Rc::clone(&calls),
+        cx,
+    );
+    let main = cx.add_window(|w, cx| Shell::new(model.clone(), w, cx));
+    let mut top = VisualTestContext::from_window(main.into(), cx);
+    let snapshot = |opening| {
+        let mut batch = replies("a");
+        for word in &mut batch {
+            if let Word::News(News::Rows { revision, rows, .. }) = word {
+                *revision = [4, 1];
+                rows[0].opening = opening;
+            }
+        }
+        batch
+    };
+    model.update(cx, |m, cx| m.hear(snapshot(32), cx));
+    cx.run_until_parked();
+    let (_peer, _other) = child_with(&model, &peers, &mut top, cx, snapshot(31));
+    let separate = window(&model, "a", cx);
+    separate
+        .update(cx, |s, _, cx| {
+            s.model.update(cx, |m, cx| {
+                m.copy_with_question("a", None, Some("Which file?".into()), cx)
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        !calls
+            .borrow()
+            .iter()
+            .any(|r| matches!(r, Request::Copy { .. }))
+    );
+    assert_eq!(field(separate, cx), "/side Which file?");
+    main.update(cx, |_, w, _| w.remove_window()).unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
 fn closing_between_two_first_receipts_keeps_both_messages_in_order(cx: &mut TestAppContext) {
     for pending in [0, 1] {
         recover(Outcome::Pending(pending), cx);
@@ -184,19 +243,93 @@ fn only_an_unconfirmed_first_message_returns_after_window_close(cx: &mut TestApp
 
 #[gpui::test]
 fn an_empty_thread_lost_on_restart_offers_its_first_messages_only_in_new(cx: &mut TestAppContext) {
+    lost(LostCase::PeerClose, cx);
+}
+
+enum LostCase {
+    PeerClose,
+    ChangedAgent,
+    PreviousProfile,
+    Copy(Option<Result<(), Refusal>>),
+}
+
+#[gpui::test]
+fn closing_after_switching_agent_keeps_the_first_refusals_for_the_original_agent(
+    cx: &mut TestAppContext,
+) {
+    lost(LostCase::ChangedAgent, cx);
+}
+
+#[gpui::test]
+fn closing_a_copy_before_its_first_receipt_recovers_only_unconfirmed_messages(
+    cx: &mut TestAppContext,
+) {
+    for outcome in [None, Some(Err(Refusal::NoChat)), Some(Ok(()))] {
+        lost(LostCase::Copy(outcome), cx);
+    }
+}
+
+#[gpui::test]
+fn a_previous_window_profile_keeps_unconfirmed_copy_messages_separate_from_queue_edits(
+    cx: &mut TestAppContext,
+) {
+    lost(LostCase::PreviousProfile, cx);
+}
+
+fn lost(case: LostCase, cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("window.json");
     let peers = Rc::new(RefCell::new(Vec::new()));
     let model = main_model(theme(), path.clone(), peers.clone(), cx);
     let main = cx.add_window(|w, cx| Shell::new(model.clone(), w, cx));
     let mut top = VisualTestContext::from_window(main.into(), cx);
-    model.update(cx, |m, cx| m.hear(empty_thread(), cx));
+    let rows = || {
+        let mut batch = empty_thread();
+        if matches!(case, LostCase::Copy(_) | LostCase::PreviousProfile) {
+            for word in &mut batch {
+                if let Word::News(News::Rows { rows, .. }) = word {
+                    rows[0].copy = true;
+                    rows[0].temporary = false;
+                }
+            }
+        }
+        batch
+    };
+    model.update(cx, |m, cx| m.hear(rows(), cx));
     activate(main, cx);
-    let (peer, mut other) = child(&model, &peers, &mut top, cx);
+    let (peer, mut other) = child_with(&model, &peers, &mut top, cx, rows());
     let first = send(&peer, &mut other, "cart");
-    send(&peer, &mut other, "shipping");
-    reply(&peer, first, Some(Refusal::NotReceived), cx);
-    write(&mut other, "today");
+    let expected = match case {
+        LostCase::PeerClose => {
+            send(&peer, &mut other, "shipping");
+            reply(&peer, first, Some(Refusal::NotReceived), cx);
+            write(&mut other, "today");
+            "cart\n\nshipping\n\ntoday"
+        }
+        LostCase::ChangedAgent => {
+            let second = send(&peer, &mut other, "shipping");
+            reply(&peer, first, Some(Refusal::NotReceived), cx);
+            reply(&peer, second, Some(Refusal::NotReceived), cx);
+            click(&mut other, "agent", MouseButton::Left);
+            click(&mut other, "line-1", MouseButton::Left);
+            other.simulate_keystrokes(KEYS.close_window);
+            cx.run_until_parked();
+            "cart\n\nshipping"
+        }
+        LostCase::Copy(result) => {
+            if let Some(result) = result {
+                reply(&peer, first, result.err(), cx);
+            }
+            other.simulate_keystrokes(KEYS.close_window);
+            cx.run_until_parked();
+            if result == Some(Ok(())) { "" } else { "cart" }
+        }
+        LostCase::PreviousProfile => {
+            other.simulate_keystrokes(KEYS.close_window);
+            cx.run_until_parked();
+            "cart"
+        }
+    };
     let gone = || {
         Word::News(News::Rows {
             revision: [0; 2],
@@ -204,7 +337,9 @@ fn an_empty_thread_lost_on_restart_offers_its_first_messages_only_in_new(cx: &mu
             gone: vec!["a".into()],
         })
     };
-    peer.tx.try_send(gone()).unwrap();
+    if matches!(case, LostCase::PeerClose) {
+        peer.tx.try_send(gone()).unwrap();
+    }
     model.update(cx, |m, cx| m.hear([gone()], cx));
     cx.run_until_parked();
     assert!(peer.tx.is_closed());
@@ -212,6 +347,31 @@ fn an_empty_thread_lost_on_restart_offers_its_first_messages_only_in_new(cx: &mu
     main.update(cx, |_, w, _| w.remove_window()).unwrap();
     cx.run_until_parked();
     drop(model);
+
+    if matches!(case, LostCase::PreviousProfile) {
+        let mut old: Kept = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let slot = old.window_drafts.values_mut().next().unwrap();
+        let to = NextAgent {
+            agent: "claude".into(),
+            ..Default::default()
+        };
+        slot.first_drafts = None;
+        slot.unconfirmed.push_back((
+            to.clone(),
+            Draft {
+                text: "cart".into(),
+                files: vec!["/work/shop/cart.md".into()],
+            },
+        ));
+        slot.recovered = Some((
+            to,
+            Draft {
+                text: "queue".into(),
+                ..Default::default()
+            },
+        ));
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    }
 
     let calls = Rc::new(RefCell::new(Vec::new()));
     let model = recording_model(theme(), path, peers, calls.clone(), cx);
@@ -236,10 +396,26 @@ fn an_empty_thread_lost_on_restart_offers_its_first_messages_only_in_new(cx: &mu
     });
     cx.run_until_parked();
     assert_eq!(field(main, cx), "");
-    click(&mut top, "park-draft", MouseButton::Left);
-    assert_eq!(field(main, cx), "cart\n\nshipping\n\ntoday");
-    assert!(top.debug_bounds("file: cart.md").is_some());
-    assert!(top.debug_bounds("file: shipping.md").is_some());
+    if expected.is_empty() {
+        assert!(top.debug_bounds("park-draft").is_none());
+    } else {
+        click(&mut top, "park-draft", MouseButton::Left);
+    }
+    assert_eq!(field(main, cx), expected);
+    assert_eq!(
+        top.debug_bounds("file: cart.md").is_some(),
+        expected.contains("cart")
+    );
+    assert_eq!(
+        top.debug_bounds("file: shipping.md").is_some(),
+        expected.contains("shipping")
+    );
+    if matches!(case, LostCase::PreviousProfile) {
+        click(&mut top, "park-draft", MouseButton::Left);
+        assert!(field(main, cx).is_empty() && top.debug_bounds("file: cart.md").is_none());
+        click(&mut top, "park-draft", MouseButton::Left);
+        assert_eq!(field(main, cx), "cart");
+    }
     click(&mut top, "agent", MouseButton::Left);
     click(&mut top, "line-1", MouseButton::Left);
     assert_eq!(field(main, cx), "");

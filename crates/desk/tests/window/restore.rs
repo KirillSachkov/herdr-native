@@ -431,6 +431,34 @@ fn compact_as_the_first_action_cannot_create_a_thread(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_rejected_agent_or_folder_returns_the_first_message_once_before_the_send_reply(
+    cx: &mut TestAppContext,
+) {
+    for error in [
+        Refusal::NoAgent,
+        Refusal::MissingFolder,
+        Refusal::FolderUnavailable,
+    ] {
+        let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+        scene.go(Page::New);
+        scene.write("delivery");
+        scene.keys("enter");
+        let sent = scene.last.get();
+        scene.hear(vec![refused(sent - 1, error)]);
+        assert_eq!(scene.desk(|d| d.page.clone()), Page::New);
+        assert_eq!(scene.field(), "delivery");
+        scene.write("!");
+        scene.hear(vec![refused(sent, Refusal::NoChat)]);
+        assert_eq!(scene.field(), "delivery!");
+        // The same button parks a nonempty field. Clear it to check
+        // that the late refusal left no second copy to restore.
+        scene.keys("cmd-a backspace");
+        assert!(scene.field().is_empty());
+        assert!(!scene.sees("park-draft"));
+    }
+}
+
+#[gpui::test]
 fn a_missing_first_send_is_editable_and_recreates_the_conversation_only_on_request(
     cx: &mut TestAppContext,
 ) {
@@ -669,6 +697,165 @@ fn a_new_recipient_cannot_split_or_take_the_other_agents_first_messages(cx: &mut
         assert_eq!(scene.field(), "cart\n\nshipping");
         assert!(scene.sees("file: cart.md") && scene.sees("file: shipping.md"));
         assert!(scene.sent().is_empty());
+    }
+}
+
+#[gpui::test]
+fn an_occupied_id_cannot_inherit_pending_messages_files_or_later_typing(cx: &mut TestAppContext) {
+    for offline in [false, true] {
+        let mut scene = Scene::new(cx, None, vec![elsewhere()]);
+        let (a, b, mut other) = two_messages(&mut scene);
+        scene.write("newer");
+        other.original = Some(11);
+        other.status = Status::Idle;
+        other.opening = 33;
+        if offline {
+            scene.hear(vec![Word::Away("offline".into()), Word::Here]);
+        }
+        scene.hear(vec![Word::News(News::Rows {
+            rows: vec![other.clone()],
+            gone: vec![],
+            revision: [4, 1],
+        })]);
+        let error = if offline {
+            Refusal::NotReceived
+        } else {
+            Refusal::Over
+        };
+        scene.hear(vec![
+            refused(a - 1, if offline { error } else { Refusal::Exists }),
+            refused(a, error),
+            refused(b, error),
+        ]);
+        assert!(scene.desk(|d| d.row(&other.chat).is_some_and(|r| r.opening == 33)));
+        scene.go(Page::Chat(other.chat.clone()));
+        scene.tell(&other.chat, Head::default());
+        assert!(scene.field().is_empty() && !scene.sees("park-draft"));
+        scene.keys("enter");
+        assert!(scene.sent().is_empty());
+        scene.go(Page::New);
+        assert!(scene.field().is_empty());
+        scene.press("park-draft");
+        assert_eq!(scene.field(), "cart\n\nshipping\n\nnewer");
+        assert!(scene.sees("file: cart.md") && scene.sees("file: shipping.md"));
+        assert!(scene.sent().is_empty());
+    }
+}
+
+#[gpui::test]
+fn only_the_proven_thread_receives_first_refusals_and_later_edits(cx: &mut TestAppContext) {
+    for proof_first in [false, true] {
+        for replaced in [false, true] {
+            let mut scene = Scene::new(cx, None, vec![elsewhere()]);
+            let (a, b, mut row) = two_messages(&mut scene);
+            scene.write("newer");
+            row.original = Some(if replaced { 11 } else { 10 });
+            row.status = Status::Idle;
+            row.temporary = true;
+            row.opening = if replaced { 33 } else { 32 };
+            let proof = Word::News(News::Created {
+                to: a - 1,
+                original: 10,
+                opening: talk::wire::Opening {
+                    generation: 4,
+                    opening: 32,
+                    creating: None,
+                },
+            });
+            let list = Word::News(News::Rows {
+                rows: vec![row.clone()],
+                gone: vec![],
+                revision: [4, 1],
+            });
+            scene.hear(vec![Word::Away("offline".into()), Word::Here]);
+            let order = if proof_first {
+                [proof, list]
+            } else {
+                [list, proof]
+            };
+            for word in order {
+                scene.hear(vec![word]);
+            }
+            scene.hear(vec![
+                accepted(a - 1),
+                accepted(a),
+                refused(b, Refusal::NotReceived),
+            ]);
+            assert!(scene.desk(|d| d.row(&row.chat).is_some_and(|r| r.opening == row.opening)));
+            if replaced {
+                assert!(scene.field().is_empty() && !scene.sees("park-draft"));
+                scene.go(Page::New);
+                assert!(scene.field().is_empty());
+                scene.press("park-draft");
+                assert_eq!(scene.field(), "newer");
+                scene.press("park-draft");
+            }
+            let expected = if replaced {
+                "shipping"
+            } else {
+                "shipping\n\nnewer"
+            };
+            assert_eq!(scene.field(), expected);
+            assert!(!scene.sees("file: cart.md") && scene.sees("file: shipping.md"));
+            assert!(scene.sent().is_empty());
+        }
+    }
+}
+
+#[gpui::test]
+fn a_recovered_positive_receipt_alone_never_proves_the_opening_after_a_crash(
+    cx: &mut TestAppContext,
+) {
+    for restart_window in [false, true] {
+        for listed in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let file = root.path().join("window.json");
+            let mut scene = Scene::new(cx, Some(file.clone()), vec![elsewhere()]);
+            let (a, b, mut row) = two_messages(&mut scene);
+            scene.write("newer");
+            row.opening = 33;
+            row.status = Status::Idle;
+            row.temporary = true;
+            let mut rows = vec![elsewhere()];
+            if listed {
+                rows.push(row.clone());
+            }
+            if restart_window {
+                scene.hear(vec![accepted(a)]);
+                scene.pass(450);
+                drop(scene);
+                scene = Scene::starting(cx, Some(file));
+            } else {
+                scene.hear(vec![Word::Away("offline".into())]);
+            }
+            scene.hear(vec![
+                Word::Here,
+                Word::News(News::Agent(agent("claude"))),
+                Word::News(News::Agent(agent("codex"))),
+                Word::News(News::Rows {
+                    revision: [9, 1],
+                    rows,
+                    gone: vec![],
+                }),
+            ]);
+            if !restart_window {
+                scene.hear(vec![accepted(a - 1)]);
+                scene.hear(vec![accepted(a), refused(b, Refusal::Unconfirmed)]);
+            }
+            if listed {
+                scene.go(Page::Chat(row.chat.clone()));
+                scene.tell(&row.chat, Head::default());
+                assert!(scene.field().is_empty() && !scene.sees("park-draft"));
+            } else {
+                assert!(scene.desk(|d| d.row(&row.chat).is_none()));
+            }
+            scene.go(Page::New);
+            assert!(scene.field().is_empty());
+            scene.press("park-draft");
+            assert_eq!(scene.field(), "shipping\n\nnewer");
+            assert!(!scene.sees("file: cart.md") && scene.sees("file: shipping.md"));
+            assert!(scene.sent().is_empty());
+        }
     }
 }
 
