@@ -8,7 +8,7 @@ The `pipeline` skill holds the order of work. Here is what this project decides.
 | Merge | Live: merge by itself. The [trial build](https://github.com/KirillSachkov/herdr-native/issues/9) is the one Show |
 | Goal and principles | [compass.md](compass.md) |
 | After the merge | Nothing: `master` is the working version, [nobody uses a build](#release) |
-| Delivery | Main: a task branch, rebased on fresh `origin/master`, then `git push origin HEAD:master` as a fast-forward. A rebase without conflicts keeps the review and the verification; repeat the checks when it brought code. Push a finished change once: each push cancels the CI of the one before. A commit that touches `.github/workflows` needs the login of `gh`: `git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin HEAD:master` |
+| Delivery | Main: a task branch, rebased on fresh `origin/master`, then `git push origin HEAD:master` as a fast-forward. A rebase without conflicts keeps the review and the verification; repeat the checks when it brought code. Push a finished change once: each push cancels the previous `native` run. A commit that touches `.github/workflows` needs the login of `gh`: `git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin HEAD:master` |
 | Workplace | [One builder at a time](#workplace) |
 | Checks | [Below](#checks) |
 | CI | [Close on green `native`](#ci) after the push. Full `ci` runs overnight or by hand |

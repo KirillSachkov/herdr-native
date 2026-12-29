@@ -271,8 +271,14 @@ jobs:
           HERDR_NATIVE_AX_TEST: '1'
           GH_TOKEN: ${{ github.token }}
         run: |
-          green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=master&event=schedule&status=success&per_page=1" \
-            --jq '.workflow_runs[0].head_sha // empty') || green=
+          # An idle night is green even after a failure on the same SHA.
+          # Only the first night on that SHA actually ran the tests.
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=master&event=schedule&status=completed"
+          green=$(gh api "$runs&per_page=1" --jq '.workflow_runs[0].head_sha // empty') || green=
+          if [[ -n "$green" ]]; then
+            green=$(gh api "$runs&head_sha=$green&per_page=100" \
+              --jq 'select(.total_count <= 100) | .workflow_runs | min_by(.id) | select(.conclusion == "success") | .head_sha') || green=
+          fi
           [ -z "$green" ] || git fetch --quiet --depth=1 origin "$green" || true
           scripts/drawing-changed "$green" || export HERDR_NATIVE_AX_THEMES=light
           echo "last green ${green:-unknown}, themes: ${HERDR_NATIVE_AX_THEMES:-light dark}"
@@ -407,14 +413,14 @@ jobs:
     steps:
       - name: Require both checks unless master was unchanged
         run: |
-          [[ "${{ needs.changes.result }}" == success ]]
+          [[ "${{ needs.changes.result }}" == success ]] || exit 1
           case "${{ needs.changes.outputs.run }}" in
             true) expected=success ;;
             false) expected=skipped ;;
             *) exit 1 ;;
           esac
-          [[ "${{ needs.platform-tests.result }}" == "$expected" ]]
-          [[ "${{ needs.dependencies.result }}" == "$expected" ]]
+          [[ "${{ needs.platform-tests.result }}" == "$expected" ]] || exit 1
+          [[ "${{ needs.dependencies.result }}" == "$expected" ]] || exit 1
       - name: Report a failed night run
         if: failure() && github.event_name == 'schedule'
         env:
