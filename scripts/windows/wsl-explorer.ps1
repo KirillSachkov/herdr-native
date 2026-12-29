@@ -11,8 +11,12 @@ function Assert-HerdrWslGuest {
     }
     $guests = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' |
         Where-Object { $_.GetValue('DistributionName') })
+    # Version is the file system's format, 2 for a new WSL1 guest too. WSL2 has
+    # LXSS_DISTRO_FLAGS_VM_MODE (0x8) in Flags, see wslservice.idl of microsoft/WSL.
     if ($guests.Count -ne 1 -or $guests[0].GetValue('DistributionName') -cne $name -or
-        $guests[0].GetValue('Version') -ne 1) { throw 'Unexpected WSL registration.' }
+        $null -eq $guests[0].GetValue('Flags') -or $guests[0].GetValue('Flags') -band 8) {
+        throw 'Unexpected WSL registration.'
+    }
     $location = $guests[0].GetValue('BasePath')
     if ($location.StartsWith('\\?\')) { $location = $location.Substring(4) }
     if ($location.TrimEnd('\') -ine "$env:TEMP\linux") { throw 'Unexpected WSL root.' }
@@ -46,9 +50,9 @@ esac
 selected=$(wslpath -w "$file")
 [ "$selected" = "$4" ] && [ "$(command -v explorer.exe)" = "$(wslpath -u "$5")" ] || exit 6
 status=0
-argument="/select,$selected"
-explorer.exe "$argument" </dev/null >/dev/null 2>&1 || status=$?
-printf '%s\n%s' "$status" "$argument"
+option='/select,'
+explorer.exe "$option" "$selected" </dev/null >/dev/null 2>&1 || status=$?
+printf '%s\n%s\n%s' "$status" "$option" "$selected"
 '@
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = "$env:SystemRoot\System32\wsl.exe"
@@ -117,9 +121,9 @@ function Test-HerdrWslSelection {
         }
         $status = Invoke-HerdrSelection $folders $files {
             $reply = Invoke-HerdrAlpine $mode $token $target
-            $code, $argument = $reply -split '\r?\n', 2
+            $code, $option, $sent = $reply -split '\r?\n', 3
             if ($code -cnotmatch '^[0-9]{1,3}$') { throw 'Missing explorer.exe exit status.' }
-            & "$env:TEMP\wsl-explorer.exe" $target $argument $code
+            & "$env:TEMP\wsl-explorer.exe" $target $option $sent $code
             if ($LASTEXITCODE -ne 0) { throw 'Explorer dispatch did not match the Linux window.' }
             Write-Host "WI-2 WSL $mode wslpath -w verified. explorer.exe exited with status $code."
             return [int]$code

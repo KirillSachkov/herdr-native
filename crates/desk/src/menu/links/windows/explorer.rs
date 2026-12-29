@@ -1,9 +1,11 @@
 //! Shared with the hosted WSL probe, which also checks the Shell selection.
 use std::process::Command;
 
+/// Two arguments. WSL quotes an argument with a space as a whole, and Explorer
+/// answers `"/select,C:\a b.txt"` with the Documents folder.
 pub(super) fn selection(path: &str) -> Command {
     let mut command = Command::new("explorer.exe");
-    command.arg(format!("/select,{path}"));
+    command.args(["/select,", path]);
     command
 }
 

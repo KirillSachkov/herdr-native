@@ -45,8 +45,8 @@ esac
     program(
         "explorer.exe",
         r#"
-[ "$#" = 1 ] || exit 8
-printf '%s' "$1" >"$HOME/reveal"
+[ "$#" -le 2 ] || exit 8
+printf '%s\n' "$@" >"$HOME/reveal"
 exit "$(/bin/cat "$HOME/status")"
 "#,
     );
@@ -122,7 +122,7 @@ fn synthetic_host() {
         assert_eq!(result.is_ok(), code != 7, "{code} {result:?}");
         assert_eq!(
             fs::read_to_string(&argument).unwrap(),
-            format!("/select,{}", windows(&copy))
+            format!("/select,\n{}\n", windows(&copy))
         );
         fs::remove_file(&argument).unwrap();
     }
@@ -135,7 +135,7 @@ fn synthetic_host() {
         reveal(Path::new(&existing)).unwrap();
         assert_eq!(
             fs::read_to_string(&argument).unwrap(),
-            format!("/select,{}", existing.replace('/', r"\"))
+            format!("/select,\n{}\n", existing.replace('/', r"\"))
         );
         fs::remove_file(&argument).unwrap();
     }

@@ -101,6 +101,9 @@ function Invoke-HerdrSelection([string[]]$Folders, [string[]]$Files, [scriptbloc
             }
             Start-Sleep -Milliseconds 100
         } while ($timer.Elapsed.TotalSeconds -lt 12)
+        # Print it: a failed clean-up below would replace this error.
+        $seen = @($shell.Windows() | ForEach-Object { $_.LocationURL }) -join ', '
+        Write-Host "::warning::Explorer did not select the one requested file. It shows: $seen"
         throw 'Explorer did not select the one requested file.'
     } finally {
         $timer = [Diagnostics.Stopwatch]::StartNew()
