@@ -60,10 +60,10 @@ harness = false
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 herdr-shell = { path = "crates/herdr-shell", features = ["render-test-support"] }
+# herdr-native: tests speak the engine client's words and drive an isolated desktop.
+client = { path = "crates/client" }
 
 [target.'cfg(unix)'.dev-dependencies]
-# herdr-native: drive the isolated desktop through its own engine client.
-client = { path = "crates/client" }
 zbus = "5.19"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
