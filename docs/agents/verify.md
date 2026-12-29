@@ -35,7 +35,7 @@ app=$(agent-heavy -- scripts/preview-native | tail -1); root=${app%/*}
 HERDR_NATIVE_BACKGROUND=1 "$app/Contents/MacOS/herdr-native-demo" >"$root/window.log" 2>&1 &
 ```
 
-`HERDR_NATIVE_BACKGROUND=1` leaves the owner's window in front. To stop, end the window, then its engine, which goes on without it, then the core of this run:
+`HERDR_NATIVE_BACKGROUND=1` leaves the owner's window in front. On a Mac a window that is wholly covered stops redrawing: keep a part of it visible while you take pictures. To stop, end the window, then its engine, which goes on without it, then the core of this run:
 
 ```sh
 : "${app:?}" "${root:?}"
@@ -64,7 +64,7 @@ Set `app` and `root` again in every new shell, and see that `root` begins with `
 ## Look also at
 
 - Both themes and both languages of every changed view. A row of [parity.md](../native/parity.md) closes only after a check with a mouse in both themes.
-- 1180 × 780, the usual window, and 560 × 420, where the list hides. In place of the widths of a web page.
+- 1180 × 780, the usual window, and 560 × 420, the small one, where the list still shows. In place of the widths of a web page.
 - Content zoom of 300 % when the layout changed.
 
 ## Cannot be shown here
