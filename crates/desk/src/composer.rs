@@ -35,7 +35,7 @@ use gpui::{
     AnyElement, App, Context, Entity, ExternalPaths, Focusable, FontWeight, KeyBinding,
     MouseButton, PathPromptOptions, SharedString, Stateful, Window, actions, div, img, px,
 };
-use gpui_base::input::{Enter, InputEvent, Paste, Textarea, TextareaState};
+use gpui_base::input::{Enter, InputEditsEvent, InputEvent, Paste, Textarea, TextareaState};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -179,8 +179,16 @@ impl Composer {
                         composer.enter(now, window, cx);
                     }
                 }
-                InputEvent::Change => composer.typed(window, cx),
+                InputEvent::Change => {}
                 _ => cx.notify(),
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &field,
+            window,
+            |composer: &mut Self, _, edits: &InputEditsEvent, window, cx| {
+                composer.input(Some(edits), window, cx);
             },
         )
         .detach();
@@ -250,7 +258,7 @@ impl Composer {
                             .update(cx, |m, cx| m.say(tr::REVIEW_PARK_FIRST.get().into(), cx));
                         return;
                     }
-                    composer.put(
+                    composer.replace_draft(
                         Draft {
                             text: text.clone(),
                             files: Vec::new(),
@@ -346,6 +354,13 @@ impl Composer {
         draft
     }
 
+    /// Choosing a different draft in the same conversation retires any
+    /// pending file selections, captures or clipboard reads for the old one.
+    fn replace_draft(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        self.model.update(cx, Model::new_target);
+        self.put(draft, window, cx);
+    }
+
     /// Puts words into the field, with the cursor after them.
     fn put(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
         self.recall.changed(&draft.text);
@@ -397,38 +412,82 @@ impl Composer {
         let Some(file) = self.model.update(cx, |m, cx| m.keep_paste(text, cx)) else {
             return false;
         };
-        let selection = self.field.read(cx).selected_range();
-        let at = selection.start;
-        let mut draft = self.draft(cx);
-        draft.text.replace_range(selection, "");
-        draft.attach([file]);
-        self.put(draft, window, cx);
-        self.field
-            .update(cx, |field, cx| field.set_selected_range(at..at, cx));
+        self.attach_paste(file, None, window, cx);
         true
     }
 
-    /// After every change of the words, by the keyboard, a paste or an undo.
+    fn attach_paste(
+        &mut self,
+        file: String,
+        inserted: Option<std::ops::Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Let the editor move the surviving tokens and record the ones
+        // removed by the selection. Only the new file belongs in the tray.
+        self.files.push(file);
+        self.offer.close();
+        self.was = self.field.update(cx, |field, cx| {
+            if let Some(range) = inserted {
+                // A direct input commit has already put these words in
+                // history. Undo must not turn them into a second file.
+                field.set_selected_range(range, cx);
+                field.replace("", window, cx);
+                let cursor = field.selected_range();
+                field.set_value(field.content(), window, cx);
+                field.set_selected_range(cursor, cx);
+            } else {
+                field.replace("", window, cx);
+            }
+            field.value().to_string()
+        });
+        self.recall.changed(&self.was);
+        self.changed(cx);
+    }
+
     fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.field.read(cx).value().to_string();
+        self.input(None, window, cx);
+    }
+
+    /// After every change of the words, by the keyboard, a paste or an undo.
+    fn input(
+        &mut self,
+        edits: Option<&InputEditsEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let field = self.field.read(cx);
+        let now = field.value().to_string();
         let was = std::mem::replace(&mut self.was, now.clone());
         if was == now {
-            return;
+            // Pasting a token's exact words replaces it with plain text.
+            // Undo and redo can likewise change only the annotations.
+            return self.changed(cx);
         }
         self.recall.changed(&now);
-        if let Some(range) = hints::pasted(&was, &now, LONG)
+        // A direct commit can repeat the text it replaces. Trust its exact
+        // byte range. Some input methods report the entire buffer instead.
+        let pasted = match edits.map(InputEditsEvent::edits) {
+            Some([(edit, _)]) if edit.new_end_byte - edit.start_byte < LONG => None,
+            Some([(edit, after)])
+                if (edit.start_byte != 0 || edit.new_end_byte != after.len())
+                    && after == field.text() =>
+            {
+                let range = edit.start_byte..edit.new_end_byte;
+                (now[range.clone()].chars().count() >= LONG).then_some(range)
+            }
+            _ => hints::pasted(&was, &now, LONG),
+        };
+        if let Some(range) = pasted
+            && !field
+                .tokens()
+                .iter()
+                .any(|token| token.range().start < range.end && range.start < token.range().end)
             && let Some(file) = self
                 .model
                 .update(cx, |model, cx| model.keep_paste(&now[range.clone()], cx))
         {
-            let mut draft = self.draft(cx);
-            draft.text.replace_range(range.clone(), "");
-            draft.attach([file]);
-            self.put(draft, window, cx);
-            let at = range.start..range.start;
-            return self
-                .field
-                .update(cx, |field, cx| field.set_selected_range(at, cx));
+            return self.attach_paste(file, Some(range), window, cx);
         }
         self.changed(cx);
         self.offer.look(&self.model, cx);
@@ -483,7 +542,7 @@ impl Composer {
         };
         if let Some(text) = words {
             let files = self.files.clone();
-            self.put(Draft { text, files }, window, cx);
+            self.replace_draft(Draft { text, files }, window, cx);
         }
     }
 
@@ -1076,8 +1135,7 @@ impl Composer {
                     )
                     .child(off.absolute().top(px(-5.)).right(px(-5.)))
                     .when(
-                        self.model.read(cx).home_folder().is_some()
-                            && self.model.read(cx).can_insert(),
+                        self.model.read(cx).has_paste_folder() && self.model.read(cx).can_insert(),
                         |d| {
                             d.child(
                                 button(
@@ -1423,7 +1481,7 @@ impl Composer {
                     ),
             )
             .when(
-                wide >= NARROW && model.can_insert() && model.home_folder().is_some(),
+                wide >= NARROW && model.can_insert() && model.has_paste_folder(),
                 |d| {
                     d.child(
                         button("pick-window".into(), "fit", tr::PICK_WINDOW.get(), look)

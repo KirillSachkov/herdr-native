@@ -1,9 +1,16 @@
 //! A draft can change destination while a picker or terminal action is open.
-//! Recheck the page, session and agent before touching its contents.
+//! Recheck the page, session, agent and draft before touching its contents.
 use super::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DraftTarget {
+    recipient: DraftRecipient,
+    epoch: u64,
+}
+
+/// A review guide stays with the conversation across drafts and sends.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DraftRecipient {
     page: Page,
     folder: String,
     agent: String,
@@ -25,6 +32,13 @@ impl Model {
     }
 
     pub fn draft_target(&self) -> Option<DraftTarget> {
+        Some(DraftTarget {
+            recipient: self.draft_recipient()?,
+            epoch: self.draft_epoch,
+        })
+    }
+
+    pub(crate) fn draft_recipient(&self) -> Option<DraftRecipient> {
         if !self.can_insert() {
             return None;
         }
@@ -45,7 +59,7 @@ impl Model {
             }
             Page::Terminal(_) => return None,
         };
-        Some(DraftTarget {
+        Some(DraftRecipient {
             page: desk.page.clone(),
             folder,
             agent,

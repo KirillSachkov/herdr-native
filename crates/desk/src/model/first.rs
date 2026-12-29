@@ -293,7 +293,7 @@ impl Model {
                         .insert(chat.clone(), saved.recipient());
                     self.desk.put_back(Some(&chat), saved.draft);
                     if self.desk.page.chat() == Some(&chat) && self.edit().is_none() {
-                        cx.emit(Happened::Rewrite);
+                        self.restore_field(cx);
                     }
                 } else {
                     // A missing creation will give its own instructions

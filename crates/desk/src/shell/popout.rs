@@ -182,6 +182,8 @@ struct Child {
 struct Owner {
     model: WeakEntity<Model>,
     main: WindowHandle<Shell>,
+    // The thread can store private attachments without a settings file.
+    pasted: Option<std::path::PathBuf>,
     appearance: Appearance,
     slot: String,
     // The old connection is gone. Offer these as drafts, one by one,
@@ -229,6 +231,10 @@ impl Windows {
 
     pub(crate) fn single(&self) -> bool {
         self.owner.is_some()
+    }
+
+    pub(crate) fn pasted(&self) -> Option<&std::path::Path> {
+        self.owner.as_ref()?.pasted.as_deref()
     }
 
     /// Closing this window ends its connection before the engine replies.
@@ -533,6 +539,7 @@ fn open(
     let mut owner = Owner {
         model: model.downgrade(),
         main,
+        pasted: source.pasted(),
         appearance: appearance.clone(),
         slot: slot.clone(),
         remaining,

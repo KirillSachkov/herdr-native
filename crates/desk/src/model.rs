@@ -8,6 +8,7 @@ mod edits;
 pub(crate) mod first;
 mod insertion;
 use edits::Edit;
+pub(crate) use insertion::DraftRecipient;
 pub use insertion::DraftTarget;
 pub(crate) mod library;
 mod queue;
@@ -781,7 +782,7 @@ impl Model {
             }
         }
         if had_folder && self.desk.kept.folder.is_empty() {
-            self.project_changed(cx);
+            self.project_changed(true, cx);
         } else if filtered && self.desk.kept.list.only.is_none() {
             self.save(cx);
         }
@@ -919,20 +920,28 @@ impl Model {
                 });
                 self.recover_missing(&mut rows, &gone);
                 self.rewind_rows(&rows, &gone, cx);
-                let replaced = rows.iter().any(|row| {
-                    page.chat() == Some(&row.chat)
-                        && (self
-                            .desk
-                            .kept
-                            .draft_owners
-                            .get(&row.chat)
-                            .is_some_and(|owner| !owner.owns(row))
-                            || !self.desk.provisional(&row.chat)
-                                && self.desk.row(&row.chat).is_some_and(|old| {
-                                    old.first_opened() != row.first_opened()
-                                        || old.opened != row.opened
-                                        || old.folder != row.folder
-                                }))
+                let active = rows.iter().find(|row| page.chat() == Some(&row.chat));
+                let replaced = active.is_some_and(|row| {
+                    self.desk
+                        .kept
+                        .draft_owners
+                        .get(&row.chat)
+                        .is_some_and(|owner| !owner.owns(row))
+                        || !self.desk.provisional(&row.chat)
+                            && self.desk.row(&row.chat).is_some_and(|old| {
+                                old.first_opened() != row.first_opened()
+                                    || old.opened != row.opened
+                                    || old.folder != row.folder
+                            })
+                });
+                // A handover elsewhere can keep the same thread. Preserve its
+                // field, but don't deliver a pending read to a different agent.
+                let redirected = active.is_some_and(|row| {
+                    self.desk.next_agent().is_none()
+                        && self.desk.row(&row.chat).is_some_and(|old| {
+                            old.agent != row.agent
+                                || old.session.is_some() && old.session != row.session
+                        })
                 });
                 let mut first = false;
                 if self.desk.kept.has_first_submissions() {
@@ -955,6 +964,8 @@ impl Model {
                     self.new_target(cx);
                     cx.emit(Happened::Rewrite);
                     self.save(cx);
+                } else if redirected {
+                    self.retire_draft();
                 }
                 self.field_errors
                     .retain(|chat, _| !gone.contains(chat) && self.desk.row(chat).is_some());
@@ -1558,7 +1569,7 @@ impl Model {
                 .remove(&chat)
                 .expect("retired answer");
             if self.desk.page.chat() == Some(&chat) {
-                cx.emit(Happened::Rewrite);
+                self.restore_field(cx);
             }
             self.desk.kept.park_draft(chat, to);
             self.save(cx);
@@ -1615,7 +1626,7 @@ impl Model {
                 self.desk.kept.answer_for.insert(card.chat.clone(), to);
                 self.save(cx);
                 if self.desk.page.chat() == Some(&card.chat) {
-                    cx.emit(Happened::Rewrite);
+                    self.restore_field(cx);
                 }
                 return;
             }
@@ -1690,7 +1701,7 @@ impl Model {
             return;
         }
         if self.desk.page.chat() == chat.as_deref() && self.edit().is_none() {
-            cx.emit(Happened::Words(draft));
+            self.restore_words(draft, cx);
         } else {
             self.desk.put_back(chat.as_ref(), draft);
         }
@@ -2054,8 +2065,7 @@ impl Model {
                 if self.desk.page.chat() == Some(chat)
                     && self.desk.agent(agent).is_some_and(|a| a.installed)
                 {
-                    self.desk.select_agent(agent.clone());
-                    self.check_returned_drafts(cx);
+                    self.select_agent(agent.clone(), cx);
                     self.send(
                         Draft {
                             text: text.clone(),
@@ -2288,7 +2298,7 @@ impl Model {
         let id = (self.ask)(request);
         self.asked.insert(id, Asked::Project(path, turn));
         if removed {
-            return self.project_changed(cx);
+            return self.project_changed(true, cx);
         }
         self.save(cx);
         cx.notify();
@@ -2296,11 +2306,15 @@ impl Model {
 
     /// The next new thread begins there.
     pub fn choose_project(&mut self, path: String, cx: &mut Context<Self>) {
+        let changed = self.desk.kept.folder != path;
         self.desk.kept.folder = path;
-        self.project_changed(cx);
+        self.project_changed(changed, cx);
     }
 
-    fn project_changed(&mut self, cx: &mut Context<Self>) {
+    fn project_changed(&mut self, changed: bool, cx: &mut Context<Self>) {
+        if changed && self.desk.page == Page::New {
+            self.new_target(cx);
+        }
         self.check_first_field(cx);
         self.branches(false, cx);
         self.start_ahead(cx);
@@ -2652,20 +2666,53 @@ impl Model {
         });
     }
 
-    pub(crate) fn begin_action(&mut self, cx: &mut Context<Self>) -> u64 {
+    fn clear_action(&mut self, cx: &mut Context<Self>) {
         self.supersede_command();
         self.field_request = None;
-        self.field_action = self.field_action.wrapping_add(1);
         if self.field_issue.take().is_some() {
             cx.notify();
         }
+    }
+
+    fn next_action(&mut self) -> u64 {
+        self.field_action = self.field_action.wrapping_add(1);
         self.field_action
     }
 
-    fn new_target(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn begin_action(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.clear_action(cx);
+        self.next_action()
+    }
+
+    fn select_agent(&mut self, agent: String, cx: &mut Context<Self>) {
+        if self.desk.agent_here().is_none_or(|a| a.agent != agent) {
+            self.new_target(cx);
+        }
+        self.desk.select_agent(agent);
+        self.check_returned_drafts(cx);
+    }
+
+    fn retire_draft(&mut self) {
         self.recall = None;
         self.draft_epoch = self.draft_epoch.wrapping_add(1);
-        self.begin_action(cx);
+        self.next_action();
+    }
+
+    pub(crate) fn new_target(&mut self, cx: &mut Context<Self>) {
+        self.clear_action(cx);
+        self.retire_draft();
+    }
+
+    // A restoration also invalidates pending reads but must preserve
+    // the request and its explanation for returning the previous draft.
+    pub(crate) fn restore_field(&mut self, cx: &mut Context<Self>) {
+        self.retire_draft();
+        cx.emit(Happened::Rewrite);
+    }
+
+    pub(crate) fn restore_words(&mut self, draft: Draft, cx: &mut Context<Self>) {
+        self.retire_draft();
+        cx.emit(Happened::Words(draft));
     }
 
     fn turned(&mut self, cx: &mut Context<Self>) {
@@ -3542,8 +3589,7 @@ impl Model {
             }
             Do::ConfigureAgent => crate::agent_profile::open(cx.entity(), window, cx),
             Do::Agent(agent) => {
-                self.desk.select_agent(agent);
-                self.check_returned_drafts(cx);
+                self.select_agent(agent, cx);
                 if self
                     .desk
                     .agent_here()

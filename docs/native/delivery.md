@@ -157,7 +157,7 @@ A delegated task takes the most capable supported access level within the caller
 
 A child can now [return a checked object](architecture.md#an-assignment-with-a-structured-answer) through the private command. Tests exercise a correction, a duplicate, a restart, a follow-up and a failed answer.
 
-The composer inserts references to files, open threads and review comments at the cursor. An explicit button quotes only the selection in the side terminal. The text remains editable and a long selection becomes an attachment. A reference cannot silently send an unchecked review comment.
+The composer inserts references to files, open threads and review comments at the cursor. An explicit button quotes only the selection in the side terminal. The text remains editable and a long selection becomes an attachment. A reference cannot silently send an unchecked review comment. A long paste replacing the reference also removes the attached quote. Both the main and separate windows can paste text and pictures. Each keeps its own draft and pending selections.
 
 Right-click an idle chat to export the conversation. Use Storage in Settings to [import a copy](architecture.md#portable-conversations) for reading and search. Delete imported copy frees a slot after confirmation. The source and a running agent stay independent. The text may contain secrets. Review it before sharing.
 
@@ -187,7 +187,7 @@ The editor compares the current, base and incoming versions in three columns or 
 
 Open with keeps the system picker. An optional [preferred editor](architecture.md#file-actions) adds a separate local action. The editor runs only on a file click after a fresh path and setting check.
 
-[Ask for a review](architecture.md#asking-for-a-review) in Changes or open a question in the conflict editor. A separate action asks for a reading order and steps through this comparison. Both leave an editable draft. Tests use a stand-in for Codex, synthetic replies and previously saved edits.
+[Ask for a review](architecture.md#asking-for-a-review) in Changes or open a question in the conflict editor. A separate action asks for a reading order and steps through this comparison. These actions require the checkout in Changes to match the agent’s working folder. Both leave an editable draft. Tests use a stand-in for Codex, synthetic replies and previously saved edits.
 
 ## Trial
 

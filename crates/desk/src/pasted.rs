@@ -42,8 +42,14 @@ pub(crate) fn as_known(picture: &gpui::Image) -> Option<(&'static str, Vec<u8>)>
 }
 
 impl Model {
+    pub(crate) fn has_paste_folder(&self) -> bool {
+        self.home_folder().is_some() || self.windows.pasted().is_some()
+    }
+
     pub(crate) fn pasted(&self) -> Option<PathBuf> {
-        Some(self.home_folder()?.join("pasted"))
+        self.home_folder()
+            .map(|home| home.join("pasted"))
+            .or_else(|| self.windows.pasted().map(Path::to_owned))
     }
 
     /// Writes a long paste down, for the agent to read as a file.

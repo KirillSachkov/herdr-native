@@ -438,7 +438,7 @@ fn question(
                 .when(loading, |d| d.opacity(0.45))
                 .on_click(cx.listener(move |c, _, w, cx| c.choose_answer_files(&choose, w, cx))),
         );
-        if composer.model.read(cx).home_folder().is_some() {
+        if composer.model.read(cx).has_paste_folder() {
             let paste = step.clone();
             buttons.push(
                 action("answer-paste", tr::PASTE_IMAGE.get(), false, look)

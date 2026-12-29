@@ -15,6 +15,26 @@ fn codex(cx: &mut TestAppContext) -> Scene {
 }
 
 #[gpui::test]
+fn a_pending_file_selection_cannot_turn_into_a_review_attachment(cx: &mut TestAppContext) {
+    let mut scene = codex(cx);
+    scene.press("agent-review");
+    scene.press("attach");
+    scene.press("review-draft");
+    assert_eq!(scene.field(), "/review");
+    scene.chose_file("/w/shop/cart.txt");
+    assert!(scene.desk(|d| d.draft().files.is_empty()));
+    assert!(scene.sent().is_empty());
+    scene.keys("cmd-l enter");
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::Send { chat, message, .. }
+        if chat == "a" && message.text == "/review" && message.files.is_empty()))
+    );
+}
+
+#[gpui::test]
 fn the_agent_action_prepares_a_review_and_cannot_overwrite_another_draft(cx: &mut TestAppContext) {
     let mut scene = codex(cx);
     scene.press("agent-review");
@@ -82,6 +102,9 @@ fn the_guide_visits_only_versions_in_the_requested_comparison(cx: &mut TestAppCo
     scene.press("review-order");
     let prompt = scene.field();
     assert!(!prompt.is_empty());
+    scene.keys("cmd-l enter");
+    assert_eq!(scene.sent(), [(prompt.trim().to_owned(), false)]);
+    assert!(scene.field().is_empty());
     let id = prompt
         .split("\"guide\":\"")
         .nth(1)

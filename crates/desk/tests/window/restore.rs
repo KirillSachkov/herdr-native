@@ -1430,6 +1430,72 @@ fn the_first_send_resolves_a_missing_creation_reply_in_either_order(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_file_chosen_before_a_remote_recipient_change_stays_out_of_the_draft(cx: &mut TestAppContext) {
+    let mut scene = draft(cx, None);
+    for changed in [
+        Row {
+            agent: "codex".into(),
+            ..entry("shop")
+        },
+        Row {
+            session: Some("other-session".into()),
+            ..entry("shop")
+        },
+    ] {
+        scene.press("attach");
+        scene.rows(vec![changed], &[]);
+        scene.rows(vec![entry("shop")], &[]);
+        scene.chose_file("/w/shop/cart.txt");
+        assert_eq!(scene.field(), "add tea");
+        assert_eq!(scene.desk(|d| d.draft().files), ["/w/shop/tea.md"]);
+    }
+    // Receiving the first session id is ordinary progress in the same draft.
+    let mut scene = Scene::with(cx, Head::default());
+    scene.press("attach");
+    scene.rows(
+        vec![Row {
+            session: Some("new-session".into()),
+            ..row("a", 1, Status::Working)
+        }],
+        &[],
+    );
+    scene.chose_file("/w/shop/cart.txt");
+    assert_eq!(scene.desk(|d| d.draft().files), ["/w/shop/cart.txt"]);
+}
+
+#[gpui::test]
+fn a_file_chosen_before_a_refusal_cannot_join_a_restored_draft(cx: &mut TestAppContext) {
+    let mut scene = draft(cx, None);
+    scene.keys("enter");
+    let id = scene.last.get();
+    assert_eq!(scene.sent(), [("add tea".into(), false)]);
+    scene.press("attach");
+    scene.hear(vec![refused(id, Refusal::NotReceived)]);
+    scene.chose_file("/w/shop/cart.txt");
+    assert_eq!(scene.field(), "add tea");
+    assert_eq!(scene.desk(|d| d.draft().files), ["/w/shop/tea.md"]);
+}
+
+#[gpui::test]
+fn a_file_chosen_before_restoring_a_first_submission_stays_out_of_the_return(
+    cx: &mut TestAppContext,
+) {
+    let mut scene = Scene::new(cx, None, vec![elsewhere()]);
+    let (first, second, _) = two_messages(&mut scene);
+    scene.press("attach");
+    scene.hear(vec![
+        refused(first, Refusal::NotReceived),
+        refused(second, Refusal::NotReceived),
+    ]);
+    scene.chose_file("/w/shop/cart.txt");
+    assert_eq!(scene.field(), "cart\n\nshipping");
+    assert_eq!(
+        scene.desk(|d| d.draft().files),
+        ["/w/shop/cart.md", "/w/shop/shipping.md"]
+    );
+}
+
+#[gpui::test]
 fn a_file_chosen_before_replacement_does_not_attach_to_the_new_thread(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, None, vec![entry("shop")]);
     scene.go(Page::Chat("shop".into()));

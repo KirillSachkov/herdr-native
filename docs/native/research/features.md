@@ -244,3 +244,9 @@ The rows marked 1 are the reasons to design the engine anew. Of those marked 2, 
 ## Follow-up on long command results
 
 28.12.2026. A preview is sufficient for a collapsed row. [BB](https://github.com/get-bb/bb/blob/12ebafd436d09bcdb1e5c3643d3ae234ddcde06a/apps/server/src/services/threads/timeline-output-shortening.ts#L55-L91) keeps both ends and identifies results with more text. Its [detail view](https://github.com/get-bb/bb/blob/12ebafd436d09bcdb1e5c3643d3ae234ddcde06a/apps/app/src/components/thread/timeline/useTimelineWorkRowFullOutput.ts#L28-L120) distinguishes a failed read from a retention limit. [T3 Code](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/apps/server/src/orchestration-v2/CommandOutputHub.ts#L119-L154) buffers output per subscriber and [slows delivery](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/apps/server/src/orchestration-v2/CommandOutputHub.ts#L246-L289) when a reader falls behind. Test with the original result from a provider. Starting at the rendered row skips any text lost in the adapter.
+
+## Restoring a terminal reference
+
+29.12.2026. [T3 Code remaps references](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/apps/web/src/components/chat/chatViewSend.ts#L321-L352) when it copies context back from a sent message. It [keeps terminal excerpts](https://github.com/pingdotgg/t3code/blob/0689c5c8ae5b906a1e82901ac50d68612fec6b93/apps/web/src/components/chat/chatViewSend.ts#L386-L396) only when their IDs remain in the restored prompt. The text of the label alone cannot identify an attachment.
+
+In Native, preserve an inline file when its reference moves. Replacing the token with plain text removes its file even when the pasted words match the label byte for byte. An independently attached file stays in the tray.

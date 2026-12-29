@@ -45,7 +45,6 @@ impl Model {
             return;
         };
         let profile = self.home_folder().unwrap().to_owned();
-        let epoch = self.draft_epoch;
         self.opening_folder = true;
         self.start_ahead(cx);
         cx.notify();
@@ -57,10 +56,7 @@ impl Model {
             let _ = model.update(cx, |m, cx| {
                 m.opening_folder = false;
                 cx.notify();
-                if m.draft_epoch != epoch
-                    || m.draft_target().as_ref() != Some(&target)
-                    || !m.can_start_private()
-                {
+                if m.draft_target().as_ref() != Some(&target) || !m.can_start_private() {
                     return;
                 }
                 let Ok(path) = created else {

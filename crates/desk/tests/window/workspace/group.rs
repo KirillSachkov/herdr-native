@@ -207,3 +207,74 @@ fn a_moved_member_does_not_redirect_files_to_an_unrelated_folder(cx: &mut TestAp
         Request::Follow { folder: Some(_) } | Request::Changes { .. }
     )));
 }
+
+#[gpui::test]
+fn the_first_member_does_not_offer_review_to_an_agent_in_the_common_folder(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, home) = home();
+    let paths = pair(&home);
+    let plan =
+        client::place::worktree::group::Plan::new(home.path(), "0123456789abcdef", &paths).unwrap();
+    let roots = plan.create().unwrap();
+    let (api, site) = (&roots[0], &roots[1]);
+    for root in &roots {
+        fs::write(Path::new(root).join("stock.txt"), "tea").unwrap();
+    }
+    let chat = |id: &str, folder: &str| Row {
+        agent: "codex".into(),
+        folder: folder.into(),
+        checkout: folder.into(),
+        project: folder.into(),
+        ..row(id, 1, Status::Idle)
+    };
+    let mut scene = Scene::new(
+        cx,
+        Some(home.path().join("window.json")),
+        vec![chat("a", plan.root()), chat("b", api)],
+    );
+    scene.go(Page::Chat("a".into()));
+    scene.tell("a", Head::default());
+    scene.keys("cmd-shift-g");
+    for (select, root) in [
+        (None, api),
+        (Some("member-site"), site),
+        (Some("member-api"), api),
+    ] {
+        if let Some(select) = select {
+            scene.press("tree");
+            scene.press(select);
+        }
+        assert_eq!(scene.model(Model::root).as_ref(), Some(root));
+        scene.hear(vec![Word::News(News::Changes {
+            folder: root.clone(),
+            changes: Ok(Box::new(Changes {
+                branch: Some(plan.branch().into()),
+                work: vec![Changed {
+                    path: "stock.txt".into(),
+                    how: How::Changed,
+                    added: 1,
+                    removed: 1,
+                    version: "1".into(),
+                }],
+                ..Default::default()
+            })),
+        })]);
+        assert!(scene.sees("file-0"));
+        assert!(!scene.sees("agent-review"), "member {select:?}");
+        assert!(scene.field().is_empty());
+    }
+    // A different conversation works in this very checkout.
+    scene.go(Page::Chat("b".into()));
+    scene.tell("b", Head::default());
+    scene.press("agent-review");
+    scene.press("review-draft");
+    assert_eq!(scene.field(), "/review");
+    scene.keys("cmd-a backspace");
+    scene.press("review-order");
+    assert!(scene.field().contains("stock.txt"));
+    scene.go(Page::Chat("a".into()));
+    assert!(scene.field().is_empty());
+    assert!(!scene.sees("agent-review") && !scene.sees("review-order"));
+    assert!(scene.sent().is_empty());
+}

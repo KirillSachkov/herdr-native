@@ -345,6 +345,35 @@ fn a_chosen_window_is_a_private_attachment_only_after_accepting_its_preview(
     model.update(cx, Model::begin_action);
     click(cx, "picture-accept");
     assert!(!dir.path().join("pasted").exists());
+    // Park after accepting the preview, before its rendered copy arrives.
+    cx.simulate_input("One apple");
+    pick(cx, true);
+    let position = cx.debug_bounds("picture-accept").unwrap().center();
+    cx.simulate_mouse_down(
+        position,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position,
+                button: gpui::MouseButton::Left,
+                modifiers: gpui::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        composer.update(cx, |c, cx| c.park(window, cx));
+    });
+    cx.run_until_parked();
+    assert!(composer.read_with(cx, |c, cx| c.draft(cx)).is_empty());
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("pasted"))
+            .unwrap()
+            .count(),
+        0
+    );
     pick(cx, true);
     assert!(cx.debug_bounds("picture-paper").is_some());
     click(cx, "picture-accept");

@@ -3,7 +3,6 @@ pub(crate) mod actions;
 use crate::{
     Draft, Model, Page,
     menu::{Do, Line, Lines},
-    model::Happened,
 };
 use feed::lang::book as tr;
 use gpui::Context;
@@ -375,7 +374,7 @@ impl Model {
             }
             Err(reason) => {
                 if self.desk.page == Page::New {
-                    cx.emit(Happened::Words(draft));
+                    self.restore_words(draft, cx);
                 } else {
                     self.desk.put_back(None, draft);
                 }

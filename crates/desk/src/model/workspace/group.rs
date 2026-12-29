@@ -7,7 +7,6 @@ use gpui::{AsyncWindowContext, PromptButton, PromptLevel, WeakEntity};
 struct DraftAt {
     profile: PathBuf,
     target: DraftTarget,
-    epoch: u64,
 }
 
 impl DraftAt {
@@ -15,7 +14,6 @@ impl DraftAt {
         m.opening_folder
             && m.desk.page == Page::New
             && !m.places.starting()
-            && m.draft_epoch == self.epoch
             && m.draft_target().as_ref() == Some(&self.target)
     }
 
@@ -149,7 +147,6 @@ impl Model {
         let draft = DraftAt {
             profile: self.home_folder().unwrap().to_owned(),
             target,
-            epoch: self.draft_epoch,
         };
         self.opening_folder = true;
         self.start_ahead(cx);

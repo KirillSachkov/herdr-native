@@ -331,6 +331,20 @@ impl Scene {
         self.cx.run_until_parked();
     }
 
+    fn saved_chat(cx: &mut TestAppContext, dir: &tempfile::TempDir) -> Self {
+        let path = dir.path().join("window.json");
+        let mut scene = Self::new(cx, Some(path), vec![row("a", 1, Status::Idle)]);
+        scene.go(Page::Chat("a".into()));
+        scene.tell("a", Head::default());
+        scene
+    }
+
+    fn chose_file(&mut self, path: &str) {
+        self.cx
+            .simulate_path_prompt_response(|_| Some(vec![path.into()]));
+        self.cx.run_until_parked();
+    }
+
     fn write(&mut self, text: &str) {
         self.cx.simulate_input(text);
         self.cx.run_until_parked();
@@ -436,6 +450,7 @@ fn changing_agent_never_answers_a_permission_by_accident(cx: &mut TestAppContext
 fn changing_agent_waits_for_a_message_and_can_be_cancelled(cx: &mut TestAppContext) {
     let mut scene = Scene::with(cx, Head::default());
     scene.write("continue");
+    scene.press("attach");
     scene.press("agent");
     scene.press("line-1");
     assert_eq!(scene.field(), "continue");
@@ -444,6 +459,8 @@ fn changing_agent_waits_for_a_message_and_can_be_cancelled(cx: &mut TestAppConte
     scene.frame(200);
     scene.press("keep-agent");
     assert!(scene.cx.debug_bounds("next-agent").is_none());
+    scene.chose_file("/w/shop/cart.txt");
+    assert!(scene.desk(|d| d.draft().files.is_empty()));
     assert_eq!(
         scene.desk(|d| d.agent_here().unwrap().agent.clone()),
         "claude"
@@ -1556,8 +1573,11 @@ Check totals
         ],
         head: Box::default(),
     })]);
+    scene.press("attach");
     scene.keys("up");
     assert_eq!(scene.field(), "second\nline");
+    scene.chose_file("/w/shop/cart.txt");
+    assert!(scene.desk(|d| d.draft().files.is_empty()));
     scene.keys("up up");
     assert_eq!(scene.field(), "first");
     scene.keys("down");

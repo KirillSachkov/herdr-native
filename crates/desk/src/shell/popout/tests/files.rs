@@ -849,13 +849,32 @@ fn files_and_changes_in_a_thread_window_validate_their_own_member(cx: &mut TestA
         assert!(model.read_with(cx, |m, _| m.home_folder().is_none()));
         desk.model.update(cx, |m, _| m.save_now());
         let before = fs::read(&state).unwrap();
+        press(&mut other, "changes-tab");
+        let peer = desk.peers.borrow().last().unwrap().clone();
+        peer.tx
+            .try_send(Word::News(News::Changes {
+                folder: api.clone(),
+                changes: Ok(Box::new(talk::Changes {
+                    work: vec![talk::Changed {
+                        path: "stock.txt".into(),
+                        how: talk::How::Changed,
+                        added: 1,
+                        removed: 1,
+                        version: "1".into(),
+                    }],
+                    ..Default::default()
+                })),
+            }))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(other.debug_bounds("file-0").is_some());
+        assert!(other.debug_bounds("agent-review").is_none());
         press(&mut other, "files-tab");
         assert!(other.debug_bounds("tree-name").is_some(), "member selector");
         press(&mut other, "tree-name");
         press(&mut other, "member-site");
         assert_eq!(model.read_with(cx, |m, _| m.root()).as_ref(), Some(site));
         press(&mut other, "changes-tab");
-        let peer = desk.peers.borrow().last().unwrap().clone();
         assert!(
             peer.commands
                 .borrow()
@@ -1249,4 +1268,157 @@ fn unselected_copy(order: Startup, cx: &mut TestAppContext) {
     });
     main.update(cx, |_, w, _| w.remove_window()).unwrap();
     cx.run_until_parked();
+}
+
+fn product_picture() -> gpui::Image {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(8, 6)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.into_inner())
+}
+
+#[gpui::test]
+fn pictures_and_long_text_in_a_thread_window_follow_only_its_draft(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let shop = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(home.path(), shop.path(), 1, cx);
+    write(&mut desk.top, "Main order");
+    let mut other = desk.separate(cx);
+    let paste = if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    };
+    write(&mut other, "First parcel");
+    let png = product_picture();
+    // Close during the read and reopen the same thread.
+    other.write_to_clipboard(gpui::ClipboardItem::new_image(&png));
+    other.update(|window, cx| {
+        for key in [paste, KEYS.close_window] {
+            assert!(window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
+        }
+    });
+    drop(other);
+    cx.run_until_parked();
+    let folder = home.path().join("pasted");
+    assert!(!folder.exists() || fs::read_dir(&folder).unwrap().next().is_none());
+    activate(desk.main, cx);
+    let mut other = desk.separate(cx);
+    let child = window(&desk.model, "a", cx);
+    assert_eq!(field(child, cx), "First parcel");
+    other.write_to_clipboard(gpui::ClipboardItem::new_image(&png));
+    other.simulate_keystrokes(paste);
+    let words = "stock\n".repeat(4_000);
+    other.write_to_clipboard(gpui::ClipboardItem::new_string(words.clone()));
+    other.simulate_keystrokes(paste);
+    let draft = child
+        .update(cx, |s, _, cx| {
+            assert!(s.model.read(cx).home_folder().is_none());
+            s.composer.read(cx).draft(cx)
+        })
+        .unwrap();
+    assert_eq!(draft.files.len(), 2);
+    assert_eq!(draft.text, "First parcel");
+    assert!(other.debug_bounds("pick-window").is_some());
+    press(&mut other, "mark-picture-0");
+    assert!(other.debug_bounds("picture-paper").is_some());
+    press(&mut other, "picture-cancel");
+    assert!(
+        draft
+            .files
+            .iter()
+            .all(|p| Path::new(p).parent() == Some(&folder))
+    );
+    assert_eq!(fs::read(&draft.files[0]).unwrap(), png.bytes);
+    assert_eq!(fs::read_to_string(&draft.files[1]).unwrap(), words);
+    other.simulate_keystrokes(KEYS.close_window);
+    drop(other);
+    desk.close(cx);
+    let mut desk = Desktop::new(home.path(), shop.path(), 1, cx);
+    assert_eq!(field(desk.main, cx), "Main order");
+    assert!(
+        desk.model
+            .read_with(cx, |m, _| m.desk.draft().files.is_empty())
+    );
+    let mut other = desk.separate(cx);
+    other.simulate_keystrokes("enter");
+    let peer = desk.peers.borrow().last().unwrap().clone();
+    assert!(
+        peer.commands
+            .borrow()
+            .iter()
+            .any(|r| matches!(r, Request::Send { chat, message, .. }
+        if chat == "a" && message.text == draft.text && message.files == draft.files))
+    );
+    desk.close(cx);
+}
+
+#[gpui::test]
+fn pasting_an_answer_in_a_thread_window_keeps_it_with_the_question(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let shop = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(home.path(), shop.path(), 1, cx);
+    let mut other = desk.separate(cx);
+    let peer = desk.peers.borrow().last().unwrap().clone();
+    let question = talk::Question {
+        id: "stock".into(),
+        header: String::new(),
+        text: "Which box?".into(),
+        many: false,
+        attachments: true,
+        options: vec![],
+    };
+    peer.tx
+        .try_send(Word::News(News::Chat {
+            chat: "a".into(),
+            start: 0,
+            items: vec![],
+            head: Box::new(Head {
+                status: Status::Blocked,
+                asks: vec![talk::Ask {
+                    id: "q".into(),
+                    from: None,
+                    what: talk::AskWhat::Questions {
+                        questions: vec![question],
+                    },
+                }],
+                ..Head::default()
+            }),
+        }))
+        .unwrap();
+    cx.run_until_parked();
+    let frame = |other: &mut VisualTestContext| {
+        other
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(240));
+        other.run_until_parked();
+        other.update(|window, _| window.refresh());
+        other.run_until_parked();
+    };
+    frame(&mut other);
+    other.write_to_clipboard(gpui::ClipboardItem::new_image(&product_picture()));
+    press(&mut other, "answer-paste");
+    frame(&mut other);
+    let folder = home.path().join("pasted");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    assert!(other.debug_bounds("answer-file-0").is_some());
+    let child = window(&desk.model, "a", cx);
+    assert!(
+        child
+            .update(cx, |s, _, cx| s
+                .composer
+                .read(cx)
+                .draft(cx)
+                .files
+                .is_empty())
+            .unwrap()
+    );
+    assert!(
+        desk.model
+            .read_with(cx, |m, _| m.desk.draft().files.is_empty())
+    );
+    press(&mut other, "answer-file-0");
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+    desk.close(cx);
 }

@@ -143,7 +143,10 @@ fn a_suggestion_needs_a_click_and_can_only_fill_an_empty_field(cx: &mut TestAppC
     assert!(!s.sees("use-suggestion") && s.field() == "my words");
     s.keys("cmd-a backspace");
     s.frame(230);
+    s.press("attach");
     s.press("use-suggestion");
+    s.chose_file("/w/shop/cart.txt");
+    assert!(s.desk(|d| d.draft().files.is_empty()));
     assert_eq!(s.field(), "try a test");
     assert_eq!(actions(&mut s), []);
     s.keys("cmd-a backspace");

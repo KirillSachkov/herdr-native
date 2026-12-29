@@ -4,7 +4,7 @@
 mod order;
 
 use super::{Checkout, Diff, Happened, Key, Model, Request, Scope, View, Wanted};
-use crate::model::DraftTarget;
+use crate::model::DraftRecipient;
 use feed::lang::book as tr;
 use gpui::Context;
 use std::collections::hash_map::DefaultHasher;
@@ -17,7 +17,7 @@ const NAMES: usize = 24 * 1024;
 const PATCHES: usize = 32 * 1024;
 
 pub(crate) struct Guide {
-    owner: DraftTarget,
+    owner: DraftRecipient,
     view: View,
     base: Option<String>,
     target: Option<Target>,
@@ -38,7 +38,7 @@ struct Entry {
 }
 
 impl Guide {
-    fn new(c: &Checkout, owner: DraftTarget) -> Self {
+    fn new(c: &Checkout, owner: DraftRecipient) -> Self {
         let changes = c.changes.as_ref().expect("a comparison");
         let base = changes.base.clone();
         let target = match &c.view {
@@ -285,7 +285,7 @@ impl Model {
             && !c.sections.is_empty()
             && self.can_insert()
             && self.desk.next_agent().is_none()
-            && (self.checkouts.trees.is_empty() || self.home().as_ref() == Some(&c.root))
+            && self.home().as_ref() == Some(&c.root)
     }
 
     pub(crate) fn guide(&self) -> Option<&Guide> {
@@ -294,14 +294,14 @@ impl Model {
         }
         let c = self.checkout()?;
         let guide = c.guide.as_ref()?;
-        (self.guide_allowed(c) && self.draft_target().as_ref() == Some(&guide.owner))
+        (self.guide_allowed(c) && self.draft_recipient().as_ref() == Some(&guide.owner))
             .then_some(guide)
     }
 
     pub(crate) fn toggle_guide(&mut self, cx: &mut Context<Self>) {
         let open = self.guide().is_some();
         let Some(owner) = self
-            .draft_target()
+            .draft_recipient()
             .filter(|_| self.checkout().is_some_and(|c| self.guide_allowed(c)))
         else {
             return;
@@ -321,7 +321,9 @@ impl Model {
             self.say(tr::REVIEW_LIMIT.get().into(), cx);
             return;
         };
-        cx.emit(Happened::ReviewDraft(guide.owner.clone(), text));
+        if let Some(target) = self.draft_target() {
+            cx.emit(Happened::ReviewDraft(target, text));
+        }
     }
 
     pub(crate) fn follow_guide(&mut self, delta: isize, cx: &mut Context<Self>) {

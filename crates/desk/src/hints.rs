@@ -280,8 +280,8 @@ pub fn files(found: &[String]) -> Vec<Hint> {
 
 /// Where a text of `min` letters and more came in at once, in the new text.
 pub fn pasted(was: &str, now: &str, min: usize) -> Option<Range<usize>> {
-    // Bytes first: letters are counted only when there may be enough of them.
-    if now.len() < was.len() + min {
+    // A replacement may be long enough even if the buffer shrank.
+    if now.len() < min {
         return None;
     }
     let same = |(a, b): &((usize, char), char)| a.1 == *b;
@@ -479,6 +479,7 @@ mod tests {
         assert_eq!(pasted("", "яя", 3), None);
         // In the place of what was chosen.
         assert_eq!(pasted("one two", "one xxxxxxxxxx", 5), Some(4..14));
+        assert_eq!(pasted("old stock", "xxx", 3), Some(0..3));
     }
 
     #[test]

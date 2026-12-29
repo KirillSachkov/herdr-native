@@ -418,7 +418,7 @@ impl Composer {
                                 && key.1 == current.id
                             {
                                 c.goals.dismissed = Some(key.clone());
-                                c.put(
+                                c.replace_draft(
                                     Draft {
                                         text: current.text,
                                         files: vec![],

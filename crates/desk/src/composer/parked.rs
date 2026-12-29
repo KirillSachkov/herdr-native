@@ -199,7 +199,7 @@ impl Model {
         self.first_draft_notice(&chat, cx);
         self.desk.kept.park_draft(chat, to);
         if self.edit().is_none() {
-            cx.emit(Happened::Rewrite);
+            self.restore_field(cx);
         }
         self.save(cx);
     }
@@ -247,7 +247,7 @@ impl Model {
                 self.desk.kept.chips.insert(String::new(), chips);
             }
             if self.desk.page == Page::New {
-                cx.emit(Happened::Rewrite);
+                self.restore_field(cx);
             }
         } else {
             let mut parked = Parked::first(String::new(), to.folder, to.agent, draft);
@@ -400,7 +400,7 @@ impl Composer {
         });
         let saved = self.model.update(cx, |m, cx| m.exchange(current, cx));
         let valid = saved.draft.text.get(saved.selection.clone()).is_some();
-        self.put(saved.draft, window, cx);
+        self.replace_draft(saved.draft, window, cx);
         if valid {
             self.field.update(cx, |field, cx| {
                 field.set_selected_range_with_direction(saved.selection, saved.reversed, cx);

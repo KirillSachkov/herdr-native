@@ -462,7 +462,7 @@ A restore or undo preview compares every path, checkout, branch and HEAD against
 
 ## Asking for a review
 
-Changes prepares a draft for the current agent, folder and conversation. An existing draft, a pending agent switch, a snapshot or a different checkout stops insertion. An unresolved file in Files can also prepare a question about its index stages while its editor is clean. The person sees the exact prompt before sending.
+Changes prepares a draft for the current agent, folder and conversation. An agent in a shared parent cannot review a member by its relative paths. Check the exact checkout both when offering the action and at the click. An existing draft, a pending agent switch, a snapshot or a different checkout stops insertion. An unresolved file in Files can also prepare a question about its index stages while its editor is clean. The person sees the exact prompt before sending.
 
 Codex accepts the exact commands `/review`, `/review --base main` and `/review --commit <full hash>` through [review/start](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/review.rs#L17-L61). The inline turn carries the local receipt id in its request id and reports the result when it leaves review mode. Another message waits for that turn. Additional words, files or handoff context keep the ordinary input. The request names a live Git target, so the agent sees its state when the review runs.
 
@@ -524,9 +524,9 @@ A button asks the system for a single window. macOS uses the interactive window 
 
 A reference is an inline token over a byte range of ordinary text. The window keeps the span and target with the draft and discards a span that no longer matches. The agent sees the words and attached paths only. A thread reference carries its ID. Recheck the opened thread before accepting a selection from the picker. A reference to a review note leaves its send checkbox alone.
 
-The terminal panel offers a quote while text is selected. On a click, check the selected pane and draft again. Quote short text in place and use the existing large paste path for a long selection. An undo, redo or restored draft derives its attachment from the live token. Never infer an attachment from similar text typed by hand.
+The terminal panel offers a quote while text is selected. On a click, check the selected pane and draft again. Quote short text in place and use the existing large paste path for a long selection. An undo, redo or restored draft derives its attachment from the live token. Never infer an attachment from similar text typed by hand. A long paste removes only the selection. References outside it move with the surrounding text. Replacing a reference with exactly the same characters still removes the reference. Other files attached in the tray remain there.
 
-The explicit draft slot is separate from the current input. Match the chat ID, working folder and recipient before offering a swap. A parked draft keeps an unstarted copy alive. The selection includes its direction and must still fit the saved UTF-8 string before restoration. The default Enter binding stays in effect unless the active window prefers a modifier. With the modifier enabled, use Enter to choose an open suggestion or to add a line, Command/Ctrl+Enter to send, and Command/Ctrl+Shift+Enter to steer the running turn.
+The explicit draft slot is separate from the current input. Match the chat ID, working folder and recipient before offering a swap. A parked draft keeps an unstarted copy alive. Parking or swapping a draft ends the pending insertions for that version. A late picture, file selection or terminal quote cannot follow it across a swap, even a swap back. More typing in the same draft keeps its destination. The selection includes its direction and must still fit the saved UTF-8 string before restoration. The default Enter binding stays in effect unless the active window prefers a modifier. With the modifier enabled, use Enter to choose an open suggestion or to add a line, Command/Ctrl+Enter to send, and Command/Ctrl+Shift+Enter to steer the running turn.
 
 ## Delivering a queued message
 

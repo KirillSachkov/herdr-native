@@ -1791,6 +1791,23 @@ fn the_draft_warms_only_its_last_choice_and_can_renew_after_four_minutes(cx: &mu
     );
 }
 
+fn paste_picture(window: &mut gpui::Window, cx: &mut gpui::App, width: u32) {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(width, 4)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    cx.write_to_clipboard(ClipboardItem::new_image(&gpui::Image::from_bytes(
+        ImageFormat::Png,
+        bytes.into_inner(),
+    )));
+    let key = if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    };
+    assert!(window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
+}
+
 #[gpui::test]
 fn two_quick_pictures_can_share_a_draft_but_never_follow_a_send_or_return(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
@@ -1803,26 +1820,10 @@ fn two_quick_pictures_can_share_a_draft_but_never_follow_a_send_or_return(cx: &m
     scene.tell("a", Head::default());
     let shell = scene.shell.clone();
     let model = shell.read_with(&scene.cx, |s, _| s.model.clone());
-    let paste = |window: &mut gpui::Window, cx: &mut gpui::App, width| {
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image::RgbImage::new(width, 4)
-            .write_to(&mut bytes, image::ImageFormat::Png)
-            .unwrap();
-        cx.write_to_clipboard(ClipboardItem::new_image(&gpui::Image::from_bytes(
-            ImageFormat::Png,
-            bytes.into_inner(),
-        )));
-        let key = if cfg!(target_os = "macos") {
-            "cmd-v"
-        } else {
-            "ctrl-v"
-        };
-        assert!(window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
-    };
     scene.write("tea");
     scene.cx.update(|window, cx| {
-        paste(window, cx, 92);
-        paste(window, cx, 6);
+        paste_picture(window, cx, 92);
+        paste_picture(window, cx, 6);
     });
     scene.cx.run_until_parked();
     let widths = draft(&scene)
@@ -1832,7 +1833,7 @@ fn two_quick_pictures_can_share_a_draft_but_never_follow_a_send_or_return(cx: &m
         .collect::<Vec<_>>();
     assert_eq!(widths, [92, 6]);
     scene.cx.update(|window, cx| {
-        paste(window, cx, 9);
+        paste_picture(window, cx, 9);
         model.update(cx, |m, cx| {
             m.go(Page::Chat("b".into()), cx);
             m.go(Page::Chat("a".into()), cx);
@@ -1841,7 +1842,7 @@ fn two_quick_pictures_can_share_a_draft_but_never_follow_a_send_or_return(cx: &m
     scene.cx.run_until_parked();
     assert_eq!(files(&scene).len(), 2);
     scene.cx.update(|window, cx| {
-        paste(window, cx, 13);
+        paste_picture(window, cx, 13);
         let composer = shell.read(cx).composer.clone();
         composer.update(cx, |c, cx| c.enter(false, window, cx));
     });
@@ -1971,4 +1972,107 @@ fn the_catalogue_controls_speed_reset_and_compaction_arguments(cx: &mut TestAppC
     scene.hear(vec![Word::News(News::Agent(profile))]);
     scene.keys("enter");
     assert_eq!(scene.sent(), [("/compact keep cart".into(), false)]);
+}
+
+fn bind_park(scene: &mut Scene, dir: &tempfile::TempDir) {
+    let bindings = dir.path().join("keys.json");
+    std::fs::write(&bindings, r#"{"f9":"park-draft"}"#).unwrap();
+    scene.cx.update(|_, cx| keys(Some(&bindings), cx));
+}
+
+// Deliver the keys before the test executor can finish the image read.
+fn paste_then(scene: &mut Scene, width: u32, keys: &'static str) {
+    scene.cx.update(|window, cx| {
+        paste_picture(window, cx, width);
+        for key in keys.split_whitespace() {
+            assert!(window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
+        }
+    });
+    scene.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_picture_waits_for_typing_but_never_follows_a_parked_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scene = Scene::saved_chat(cx, &dir);
+    bind_park(&mut scene, &dir);
+    scene.write("One apple");
+    paste_then(&mut scene, 8, "f9");
+    assert!(draft(&scene).is_empty());
+    scene.write("Two pears");
+    paste_then(&mut scene, 10, "f9");
+    assert_eq!(scene.field(), "One apple");
+    assert!(files(&scene).is_empty());
+    paste_then(&mut scene, 12, "f9 f9");
+    assert_eq!(scene.field(), "One apple");
+    assert!(files(&scene).is_empty());
+    paste_then(&mut scene, 14, "space t o d a y");
+    assert_eq!(scene.field(), "One apple today");
+    let kept = draft(&scene).files;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(image::image_dimensions(&kept[0]).unwrap(), (14, 4));
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("pasted"))
+            .unwrap()
+            .count(),
+        1
+    );
+    scene.frame(600);
+    drop(scene);
+    let mut again = Scene::saved_chat(cx, &dir);
+    assert_eq!(draft(&again).files, kept);
+    again.press("park-draft");
+    assert_eq!(again.field(), "Two pears");
+    assert!(files(&again).is_empty());
+    assert!(again.sent().is_empty());
+}
+
+#[gpui::test]
+fn a_file_chosen_before_a_project_change_never_returns_to_the_new_thread(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Idle)]);
+    scene.write("new order");
+    scene.press("attach");
+    let model = scene.shell.read_with(&scene.cx, |s, _| s.model.clone());
+    let start = scene.desk(|d| d.kept.folder.clone());
+    scene.cx.update(|_, cx| {
+        model.update(cx, |m, cx| {
+            m.choose_project("/w/site".into(), cx);
+            m.choose_project(start, cx);
+        });
+    });
+    scene.chose_file("/w/shop/cart.txt");
+    assert_eq!(scene.field(), "new order");
+    assert!(files(&scene).is_empty());
+}
+
+#[gpui::test]
+fn a_file_chosen_before_a_swap_cannot_attach_to_either_draft(cx: &mut TestAppContext) {
+    let mut scene = Scene::three(cx);
+    scene.write("One apple");
+    scene.press("park-draft");
+    scene.write("Two pears");
+    scene.press("attach");
+    scene.press("park-draft");
+    scene.chose_file("/w/shop/cart.txt");
+    assert_eq!(scene.field(), "One apple");
+    assert!(files(&scene).is_empty());
+    scene.press("park-draft");
+    assert_eq!(scene.field(), "Two pears");
+    assert!(files(&scene).is_empty());
+    assert!(scene.sent().is_empty());
+}
+
+#[gpui::test]
+fn a_late_picture_cannot_dismiss_a_warning_in_the_other_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scene = Scene::saved_chat(cx, &dir);
+    bind_park(&mut scene, &dir);
+    scene.write("/context");
+    scene.press("park-draft");
+    scene.write("One apple");
+    paste_then(&mut scene, 20, "f9 enter");
+    assert_eq!(scene.field(), "/context");
+    assert!(scene.sees("field-issue"));
+    assert!(files(&scene).is_empty());
+    assert!(scene.sent().is_empty());
 }
