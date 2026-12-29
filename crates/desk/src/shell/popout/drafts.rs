@@ -255,9 +255,9 @@ impl Lost {
 }
 
 impl Kept {
-    /// Old copies kept pending sends in the ordinary window queue. Only
-    /// unconfirmed sends have this provenance. A recovered queue edit,
-    /// question or review note must stay in its own conversation.
+    /// Unconfirmed words of a thread that may vanish can move to New. A
+    /// recovered queue edit, question or review note must stay in its own
+    /// conversation.
     pub(crate) fn identify_window_messages(&mut self) {
         for slot in self.window_drafts.values_mut() {
             let Some(owner) = slot.owner.as_ref().filter(|o| o.temporary) else {

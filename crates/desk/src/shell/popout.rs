@@ -209,11 +209,6 @@ pub(crate) struct Windows {
 }
 
 impl Windows {
-    /// Of a separate window: the one that owns the profile.
-    pub(crate) fn main_model(&self) -> Option<WeakEntity<Model>> {
-        self.owner.as_ref().map(|owner| owner.model.clone())
-    }
-
     pub(crate) fn enable(&mut self, home: Home) {
         self.connect = Some(Rc::new(move || {
             let (send, words) = async_channel::unbounded();
@@ -304,14 +299,7 @@ impl Windows {
     }
 
     pub(crate) fn pending(&mut self, id: u64, chat: &str, draft: &Draft, desk: &Desk) {
-        let Some(owner) = self
-            .owner
-            .as_mut()
-            .filter(|o| o.appearance.thread.chat == chat)
-        else {
-            return;
-        };
-        if draft.is_empty() {
+        if self.owner.is_none() || draft.is_empty() {
             return;
         }
         let Some(row) = desk.row(chat) else { return };
@@ -319,7 +307,17 @@ impl Windows {
             agent: row.agent.clone(),
             settings: row.settings.clone(),
         });
-        owner.pending.insert(id, (next, draft.clone()));
+        self.unconfirmed(id, chat, next, draft.clone());
+    }
+
+    /// Of a separate window: words to offer again if it closes before the
+    /// engine answers this request.
+    pub(crate) fn unconfirmed(&mut self, id: u64, chat: &str, next: NextAgent, draft: Draft) {
+        if let Some(owner) = &mut self.owner
+            && owner.appearance.thread.chat == chat
+        {
+            owner.pending.insert(id, (next, draft));
+        }
     }
 
     pub(crate) fn receipt(&mut self, id: u64) -> bool {

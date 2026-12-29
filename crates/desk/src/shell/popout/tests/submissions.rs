@@ -428,16 +428,39 @@ fn lost(case: LostCase, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// What a separate window hears after Edit, before it is gone.
+#[derive(Clone, Copy, PartialEq)]
+enum Heard {
+    Reply,
+    GoneAndReply,
+    GoneAndUnconfirmed,
+    Gone,
+    ClosedByHand,
+}
+
 #[gpui::test]
-fn a_queue_edit_from_a_window_whose_thread_closed_waits_in_the_main_one(cx: &mut TestAppContext) {
+fn a_queue_edit_survives_the_end_of_its_window_before_the_reply(cx: &mut TestAppContext) {
+    for heard in [
+        Heard::Reply,
+        Heard::GoneAndReply,
+        Heard::GoneAndUnconfirmed,
+        Heard::Gone,
+        Heard::ClosedByHand,
+    ] {
+        queue_edit(heard, cx);
+    }
+}
+
+fn queue_edit(heard: Heard, cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("window.json");
     let peers = Rc::new(RefCell::new(Vec::new()));
-    let model = main_model(theme(), temp.path().join("window.json"), peers.clone(), cx);
+    let model = main_model(theme(), path.clone(), peers.clone(), cx);
     let main = cx.add_window(|w, cx| Shell::new(model.clone(), w, cx));
     let mut top = VisualTestContext::from_window(main.into(), cx);
     model.update(cx, |m, cx| m.hear(replies("a"), cx));
     cx.run_until_parked();
-    let (peer, _view) = child_with(&model, &peers, &mut top, cx, replies("a"));
+    let (peer, mut view) = child_with(&model, &peers, &mut top, cx, replies("a"));
     let message = talk::Message {
         id: "q".into(),
         text: "review this".into(),
@@ -456,22 +479,58 @@ fn a_queue_edit_from_a_window_whose_thread_closed_waits_in_the_main_one(cx: &mut
         .position(|r| matches!(r, Request::EditQueue { .. }))
         .unwrap() as u64
         + 1;
-    let closed = Word::News(News::Rows {
-        revision: [0, 1],
-        rows: vec![],
-        gone: vec!["a".into()],
-    });
-    // One batch: the list overtakes the reply before any window goes.
-    peer.tx.try_send(closed).unwrap();
-    peer.tx
-        .try_send(Word::News(News::Reply { to, error: None }))
-        .unwrap();
+    let gone = || {
+        Word::News(News::Rows {
+            revision: [0; 2],
+            rows: vec![],
+            gone: vec!["a".into()],
+        })
+    };
+    let answer = |error| Word::News(News::Reply { to, error });
+    // One batch: the list overtakes the reply before the window goes.
+    let words = match heard {
+        Heard::Reply => vec![answer(None)],
+        Heard::GoneAndReply => vec![gone(), answer(None)],
+        Heard::GoneAndUnconfirmed => vec![gone(), answer(Some(Refusal::Unconfirmed))],
+        Heard::Gone => vec![gone()],
+        Heard::ClosedByHand => vec![],
+    };
+    for word in words {
+        peer.tx.try_send(word).unwrap();
+    }
     cx.run_until_parked();
-    model.read_with(cx, |m, _| {
-        let draft = m.desk.draft_for("a").unwrap();
-        assert_eq!(draft.text, "review this");
-        assert_eq!(draft.files, ["/work/shop/tea.md"]);
-    });
+    if matches!(heard, Heard::Reply | Heard::ClosedByHand) {
+        if heard == Heard::Reply {
+            assert_eq!(field(window(&model, "a", cx), cx), "review this");
+        }
+        view.simulate_keystrokes(KEYS.close_window);
+        cx.run_until_parked();
+    }
+    assert!(peer.tx.is_closed());
+    model.update(cx, |m, cx| m.hear([gone()], cx));
+    model.update(cx, |m, _| m.save_now());
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(saved.matches("review this").count(), 1);
+    model.update(cx, |m, cx| m.hear(replies("a"), cx));
+    activate(main, cx);
+    let (_peer, _view) = child_with(&model, &peers, &mut top, cx, replies("a"));
+    let handle = window(&model, "a", cx);
+    if heard != Heard::Reply {
+        // The engine may have refused, so the owner decides about it.
+        handle
+            .update(cx, |s, _, cx| {
+                s.model.update(cx, |m, cx| m.recover_queue_edit(true, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+    assert_eq!(field(handle, cx), "review this");
+    handle
+        .update(cx, |s, _, cx| {
+            let files = &s.model.read(cx).desk.draft_for("a").unwrap().files;
+            assert_eq!(files, &["/work/shop/tea.md"]);
+        })
+        .unwrap();
     main.update(cx, |_, w, _| w.remove_window()).unwrap();
     cx.run_until_parked();
 }
