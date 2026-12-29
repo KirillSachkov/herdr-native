@@ -44,12 +44,7 @@ mod local {
         fn file(&self, part: &str, body: &str) -> PathBuf {
             let path = self.path(part);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            // A process another test is starting would keep our own handle open,
-            // and Linux runs no file that is open for writing.
-            let write = "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"";
-            let mut writer = Command::new("/bin/sh");
-            writer.args(["-c", write, "sh"]).arg(&path).arg(body);
-            assert!(writer.status().unwrap().success());
+            crate::test_script::write(&path, body);
             path
         }
         fn link(&self, part: &str, target: &Path) -> String {

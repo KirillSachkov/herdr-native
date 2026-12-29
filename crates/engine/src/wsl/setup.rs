@@ -161,18 +161,9 @@ mod tests {
         let root = temp.path();
         let launch = root.join("Чай с мятой/.local/bin/herdr-native.ps1");
         fs::create_dir_all(launch.parent().unwrap())?;
-        // Written by another process. One that a parallel test is starting would
-        // keep our own handle open, and Linux runs no file that is open for writing.
-        let shell = |name, contents: &str| -> Result<()> {
+        let shell = |name, contents: &str| {
             let body = format!("#!/bin/sh\nset -eu\n{contents}\n");
-            let write = "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"";
-            let mut writer = Command::new("/bin/sh");
-            writer
-                .args(["-c", write, "sh"])
-                .arg(root.join(name))
-                .arg(body);
-            ensure!(writer.status()?.success(), "Cannot write {name}");
-            Ok(())
+            crate::test_script::write(&root.join(name), &body);
         };
         shell(
             "powershell.exe",
@@ -188,14 +179,14 @@ case "$3" in
   *) exit 1 ;;
 esac
 "#,
-        )?;
+        );
         shell(
             "wslpath",
             r#"
 [ "$1" = -a ] && [ "$2" = -u ] && [ "$3" = 'C:\Users\Чай с мятой\.local\bin\herdr-native.ps1' ] || exit 1
 printf '%s' "$HOME/Чай с мятой/.local/bin/herdr-native.ps1"
 "#,
-        )?;
+        );
         let mut command = Command::new("/bin/sh");
         command
             .arg(concat!(

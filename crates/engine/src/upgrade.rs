@@ -202,7 +202,10 @@ fn update(
         let mut help = machine.command(&plan, work.path(), &["--help".into()])?;
         let body = match machine.guest {
             // Help changes nothing, so a refusal of wsl.exe may repeat it.
-            Some(_) => client::wsl::ask(&mut help, Duration::from_secs(60))?,
+            Some(_) => match client::wsl::ask(&mut help, Duration::from_secs(60)) {
+                Err(why) if why.is::<client::wsl::Refused>() => return Err(why),
+                said => said.unwrap_or_default(),
+            },
             None => printed(&mut help)?,
         };
         ensure!(

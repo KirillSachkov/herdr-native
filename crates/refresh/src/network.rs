@@ -73,12 +73,21 @@ fn check(file: &mut File, build: &Build) -> Result<()> {
 }
 
 pub(crate) fn run(command: &mut Command, seconds: u64) -> io::Result<bool> {
-    let mut child = client::background(command)
+    let command = client::background(command)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
     let end = Instant::now() + Duration::from_secs(seconds);
+    let mut child = loop {
+        match command.spawn() {
+            // Another child of ours, not yet at its own program, still holds
+            // the file just unpacked. Nothing has started.
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            child => break child?,
+        }
+    };
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status.success());

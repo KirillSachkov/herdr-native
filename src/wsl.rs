@@ -998,13 +998,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn core_probe_preserves_spaces_quotes_and_globs() {
-        use crate::test_script; // herdr-native: a child process writes what the test runs.
         let root = std::env::temp_dir().join(format!("herdr-wsl-probe-{}", std::process::id()));
         let home = root.join("home O'Brien [literal]");
         let bin = home.join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let core = bin.join("hc");
-        test_script::write(&core, "#!/bin/sh\nprintf 'hc 0.1.0\\n'\n");
+        crate::test_script::write(&core, "#!/bin/sh\nprintf 'hc 0.1.0\\n'\n"); // herdr-native: a child writes it.
         let probe = |configured: &str, shell: &Path| {
             Command::new("/bin/sh")
                 .args(["-c", find_core_script(), "sh", configured])
@@ -1031,7 +1030,7 @@ mod tests {
         }
         // A login shell may itself live at a path containing spaces.
         let login = root.join("login shell");
-        test_script::write(&login, "#!/bin/sh\nprintf '%s\\n' \"$PROBE_CORE\"\n");
+        crate::test_script::write(&login, "#!/bin/sh\nprintf '%s\\n' \"$PROBE_CORE\"\n"); // herdr-native: a child writes it.
         let out = probe("", &login);
         assert!(out.status.success());
         assert_eq!(
@@ -1042,7 +1041,7 @@ mod tests {
         );
         // A configured executable that isn't hc must not prevent usual-dir discovery.
         let fake = root.join("not hc");
-        test_script::write(&fake, "#!/bin/sh\necho other\n");
+        crate::test_script::write(&fake, "#!/bin/sh\necho other\n"); // herdr-native: a child writes it.
         assert!(
             probe(fake.to_str().unwrap(), Path::new("/bin/false"))
                 .status
@@ -1051,7 +1050,7 @@ mod tests {
         // A Windows core left in settings must be skipped, without even running it.
         let windows = root.join("hc.ExE");
         let marker = root.join("host-was-run");
-        test_script::write(
+        crate::test_script::write( // herdr-native: a child writes it.
             &windows,
             &format!(
                 "#!/bin/sh\nprintf ran > '{}'\necho 'hc 0.1.0'\n",

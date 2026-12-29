@@ -61,14 +61,14 @@ fn base(executable: &Path, name: &str) -> Command {
     launch
 }
 
-/// What wsl.exe itself said when it did not start the command. Windows
-/// sometimes refuses this way for part of a second.
+/// What wsl.exe itself said in place of the command. Windows sometimes
+/// refuses this way for part of a second.
 #[derive(Debug)]
-struct Refused(String);
+pub struct Refused(String);
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "wsl.exe did not start the command")?;
+        write!(f, "wsl.exe refused the command")?;
         if !self.0.is_empty() {
             write!(f, ": {}", self.0)?;
         }
@@ -114,7 +114,7 @@ pub fn ask(command: &mut Command, wait: Duration) -> Result<Vec<u8>> {
             std::thread::sleep(PAUSE);
             read(command, wait).map_err(|error| {
                 if error.is::<Refused>() {
-                    error.context("WSL refused the command twice")
+                    error.context("Tried twice")
                 } else {
                     error
                 }

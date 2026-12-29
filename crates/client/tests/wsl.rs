@@ -39,8 +39,8 @@ fn wsl_refusal_repeats_the_look_once_and_then_names_the_reason() -> Result<()> {
     let error = format!("{:#}", guest.err().unwrap());
     assert!(
         error.contains("Shop Чай")
-            && error.contains("refused the command twice")
-            && error.contains("Element not found."),
+            && error.contains("Tried twice: wsl.exe refused")
+            && error.contains(": Element not found."),
         "{error}"
     );
     assert_eq!(calls, 2);

@@ -23,9 +23,9 @@ OPTIONS = ["--config", 'profile.dev.package."*".opt-level=0',
 
 
 # Words of wsl.exe itself. Windows Server sometimes refuses commands this way
-# within part of a second and then accepts them again. A refused command has
-# not started. The app repeats a look after 1 s and then says it was refused.
-REFUSED = ("Element not found.", "wsl.exe did not start the command")
+# within part of a second and then accepts them again. The app repeats a look
+# after 1 s and then says that it was refused.
+REFUSED = ("Element not found.", "wsl.exe refused the command")
 
 
 class Refused(Exception):
