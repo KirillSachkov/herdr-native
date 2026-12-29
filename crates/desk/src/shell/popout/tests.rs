@@ -6,6 +6,27 @@ use talk::{Head, Status, Title, wire::News};
 
 mod alerts;
 mod files;
+mod submissions;
+
+struct TestKeys {
+    home: &'static str,
+    close_window: &'static str,
+    close_thread: &'static str,
+}
+
+const KEYS: TestKeys = if cfg!(target_os = "macos") {
+    TestKeys {
+        home: "cmd-up",
+        close_window: "cmd-w",
+        close_thread: "cmd-shift-backspace",
+    }
+} else {
+    TestKeys {
+        home: "ctrl-home",
+        close_window: "ctrl-w",
+        close_thread: "ctrl-shift-backspace",
+    }
+};
 
 #[derive(Clone)]
 struct Peer {
@@ -53,10 +74,12 @@ fn respond(peer: &Peer, chat: &str, cx: &mut TestAppContext) {
             |r| matches!(r,Request::Watch{chat:id}|Request::WatchFrom{chat:id,..} if id==chat)
         )
     );
-    assert!(!calls.iter().any(|r| matches!(
-        r,
-        Request::New { .. } | Request::Close { .. } | Request::Send { .. }
-    )));
+    assert!(
+        !calls
+            .iter()
+            .any(|r| r.closing().is_some()
+                || matches!(r, Request::New { .. } | Request::Send { .. }))
+    );
 }
 
 fn theme() -> Look {
@@ -213,11 +236,7 @@ fn separate_windows(look: Look, cx: &mut TestAppContext) {
     assert_eq!(saved.window_drafts["c"].draft.text, "draft for c");
 
     // The usual close key releases just this connection, never the chat.
-    first.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-w"
-    } else {
-        "ctrl-w"
-    });
+    first.simulate_keystrokes(KEYS.close_window);
     cx.run_until_parked();
     assert!(!parent.read_with(cx, |m, _| m.windows.children.contains_key("b")));
     assert!(p.tx.is_closed());
@@ -226,7 +245,7 @@ fn separate_windows(look: Look, cx: &mut TestAppContext) {
         !p.commands
             .borrow()
             .iter()
-            .any(|r| matches!(r, Request::Close { .. } | Request::Stop { .. }))
+            .any(|r| r.closing().is_some() || matches!(r, Request::Stop { .. }))
     );
     assert_eq!(field(main, cx), "main text");
     write(&mut top, " still here");
@@ -569,15 +588,18 @@ fn legacy_drafts_require_evidence_from_the_original_profile() {
     };
     let mut known = legacy();
     known.selected_session = Some(selected());
-    known.label_window_drafts(&files);
+    let evidence = known.label_main_draft();
+    known.label_window_drafts(&files, evidence.as_ref());
     assert_eq!(known.window_slot(&row), Some(&row.chat));
     let mut unknown = legacy();
-    unknown.label_window_drafts(&files);
+    let evidence = unknown.label_main_draft();
+    unknown.label_window_drafts(&files, evidence.as_ref());
     assert!(unknown.window_slot(&row).is_none());
     // Saving a later visit to an unrelated chat does not prove ownership.
     unknown.selected_session = Some(selected());
     let mut again: Kept = serde_json::from_slice(&serde_json::to_vec(&unknown).unwrap()).unwrap();
-    again.label_window_drafts(&files);
+    let evidence = again.label_main_draft();
+    again.label_window_drafts(&files, evidence.as_ref());
     assert!(again.window_slot(&row).is_none());
 }
 

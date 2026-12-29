@@ -10,6 +10,8 @@ const LIMIT: Duration = Duration::from_secs(60);
 pub(super) struct Pending {
     pub call: Call,
     pub creating: Option<String>,
+    /// The visible page may change while this close is in flight.
+    pub closing_watch: Option<(String, u64)>,
     /// The original call number is meaningful only on this connection.
     first: Option<u64>,
     pub deadline: Option<Instant>,
@@ -30,6 +32,7 @@ impl Pending {
         Self {
             call,
             creating,
+            closing_watch: None,
             deadline,
             first: None,
             check: None,
@@ -42,6 +45,10 @@ impl Pending {
         self.check
             .zip(self.deadline)
             .map(|(check, deadline)| check.min(deadline))
+    }
+
+    pub fn reconnected(&self, number: u64) -> bool {
+        self.first.is_some_and(|first| first != number)
     }
 
     pub fn expired(&self, now: Instant) -> Option<Refusal> {

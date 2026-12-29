@@ -173,8 +173,10 @@ pub fn launch(assets: impl gpui::AssetSource, host: impl Host) -> anyhow::Result
         let quits = model.clone();
         cx.on_action(move |_: &Quit, cx| cx.quit());
         cx.on_app_quit(move |cx| {
-            quits.update(cx, |model, _| model.save_now());
-            async {}
+            quits.update(cx, |model, cx| {
+                model.save_now();
+                model.flush_writers(cx)
+            })
         })
         .detach();
         cx.on_window_closed(|cx, _| {

@@ -5,9 +5,8 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DraftOwner {
-    chat: String,
-    opened: talk::Time,
-    folder: String,
+    #[serde(flatten)]
+    thread: Thread,
     agent: String,
     temporary: bool,
     /// A receipt only has to recognize this exact field, even if a later
@@ -19,13 +18,19 @@ pub(crate) struct DraftOwner {
 impl DraftOwner {
     pub(crate) fn new(row: &Row, next: Option<&NextAgent>) -> Self {
         Self {
-            chat: row.chat.clone(),
-            opened: row.first_opened(),
-            folder: row.folder.clone(),
+            thread: Thread::of(row),
             agent: next.map_or(&row.agent, |next| &next.agent).clone(),
             temporary: Self::temporary(row),
             version: Arc::default(),
         }
+    }
+
+    pub(super) fn field(row: &Row, kept: &Kept) -> Self {
+        let mut owner = Self::new(row, kept.next.get(&row.chat));
+        if let Some(field) = kept.draft_owners.get(&row.chat).filter(|o| o.owns(row)) {
+            owner.version = field.version.clone();
+        }
+        owner
     }
 
     fn temporary(row: &Row) -> bool {
@@ -37,13 +42,35 @@ impl DraftOwner {
     pub(crate) fn owns(&self, row: &Row) -> bool {
         // Both the agent and the Git checkout can change during a thread.
         // The working folder belongs to the original creation.
-        self.chat == row.chat && self.opened == row.first_opened() && self.folder == row.folder
+        self.thread.owns(row)
     }
 
     // A provisional session row keeps the last list position until the
     // engine confirms its identity and possibly redirects to another ID.
     pub(crate) fn recovering(&self, folder: &str) -> Option<talk::Time> {
-        (self.folder == folder).then_some(self.opened)
+        (self.thread.folder == folder).then_some(self.thread.opened)
+    }
+
+    pub(crate) fn same_thread(&self, other: &Self) -> bool {
+        self.thread == other.thread
+    }
+
+    pub(crate) fn for_agent(mut self, agent: &str) -> Self {
+        self.agent = agent.into();
+        self
+    }
+
+    pub(crate) fn matches(&self, row: &Row, next: Option<&NextAgent>) -> bool {
+        self.owns(row) && self.agent == *next.map_or(&row.agent, |next| &next.agent)
+    }
+
+    /// Keep a refused submission out of a field now belonging to a
+    /// different thread or agent. The original owner may still return.
+    pub(crate) fn park(self, draft: Draft) -> Parked {
+        let mut saved = self.clone().message(draft, vec![]);
+        saved.chat.clone_from(&self.thread.chat);
+        saved.owner = Some(self);
+        saved
     }
 
     pub(crate) fn private(mut self) -> Self {
@@ -53,15 +80,18 @@ impl DraftOwner {
 
     pub(crate) fn available(&self, model: &Model, folder: &str, agent: &str) -> bool {
         self.temporary
-            && self.folder == folder
+            && self.thread.folder == folder
             && self.agent == agent
-            && !model.windows.children.contains_key(&self.chat)
-            && model.desk.row(&self.chat).is_none_or(|r| !self.owns(r))
-            && !model.closing_chat(&self.chat)
+            && !model.windows.children.contains_key(&self.thread.chat)
+            && model
+                .desk
+                .row(&self.thread.chat)
+                .is_none_or(|r| !self.owns(r))
+            && !model.closing_chat(&self.thread.chat)
     }
 
     fn message(self, draft: Draft, chips: Vec<Chip>) -> Parked {
-        Parked::message(self.folder, self.agent, draft, chips)
+        Parked::message(self.thread.folder, self.agent, draft, chips)
     }
 }
 
@@ -80,6 +110,7 @@ impl ClosingField {
                 slot.draft = Draft::default();
                 slot.chips.clear();
                 slot.answer_for = None;
+                slot.first_for = None;
                 if slot.empty() {
                     kept.window_drafts.remove(&key);
                 }
@@ -98,9 +129,36 @@ impl ClosingField {
 }
 
 impl WindowDraft {
-    fn empty(&self) -> bool {
+    fn take_field(&mut self, owner: DraftOwner) -> Parked {
+        // A missing empty thread can no longer be reopened to reconcile
+        // first sends. An explicit exchange in New still takes them before
+        // later edits, and only for the recipient of each submission.
+        let mut draft = Draft::default();
+        let mut first = false;
+        let mut chips = vec![];
+        if let Some(group) = &mut self.first_drafts
+            && group.has(&owner, &owner.agent)
+        {
+            draft = group.take(&owner.agent);
+            first = true;
+            if group.is_empty() {
+                self.first_drafts = None;
+            }
+        }
+        if self.answer_for.is_none() && self.owner.as_ref() == Some(&owner) {
+            draft.append(std::mem::take(&mut self.draft));
+            chips = std::mem::take(&mut self.chips);
+            first |= self.first_for.take().is_some();
+        }
+        let mut saved = owner.message(draft, chips);
+        saved.first = first;
+        saved
+    }
+
+    pub(super) fn empty(&self) -> bool {
         self.draft.is_empty()
             && self.parked.is_empty()
+            && self.first_drafts.is_none()
             && self.recovered.is_none()
             && self.unconfirmed.is_empty()
             && self.notes.all.is_empty()
@@ -130,6 +188,16 @@ impl Model {
         }
         kept.window_drafts.iter().find_map(|(key, slot)| {
             let owner = slot.owner.as_ref()?;
+            if slot
+                .first_drafts
+                .as_ref()
+                .is_some_and(|group| group.has(owner, agent))
+            {
+                let target = owner.clone().for_agent(agent);
+                if target.available(self, folder, agent) {
+                    return Some(Lost::Separate(key.clone(), target, None));
+                }
+            }
             if slot.answer_for.is_none()
                 && !slot.draft.is_empty()
                 && owner.available(self, folder, agent)
@@ -162,10 +230,7 @@ impl Lost {
                 let message = if let Some(i) = parked {
                     slot.parked.remove(i)
                 } else {
-                    owner.message(
-                        std::mem::take(&mut slot.draft),
-                        std::mem::take(&mut slot.chips),
-                    )
+                    slot.take_field(owner)
                 };
                 if slot.empty() {
                     kept.window_drafts.remove(&key);
@@ -213,6 +278,7 @@ impl Kept {
         let held = self.answer_for.remove(&chat).is_none();
         owner.temporary &= held;
         let mut saved = owner.clone().message(draft, chips);
+        saved.first = self.first_for.remove(&chat).is_some();
         saved.chat = chat;
         saved.owner = Some(owner);
         saved.held = held;
@@ -277,6 +343,9 @@ impl Kept {
                 return;
             }
             let saved = self.parked.remove(at);
+            if saved.first {
+                self.first_for.insert(chat.clone(), saved.recipient());
+            }
             let owner = saved.owner.expect("held field");
             if !saved.chips.is_empty() {
                 self.chips.insert(chat.clone(), saved.chips);
@@ -286,38 +355,50 @@ impl Kept {
         }
     }
 
-    pub(crate) fn label_window_drafts(&mut self, files: &crate::files::Edits) {
+    pub(crate) fn label_main_draft(&mut self) -> Option<DraftOwner> {
         // Old profiles used only the chat name. Use evidence from that
         // profile, never a later list supplied by a reconnected engine.
         let selected = self.selected_session.as_ref().and_then(|s| {
             Some(DraftOwner {
-                chat: s.chat.clone()?,
-                opened: s.created,
+                thread: Thread {
+                    chat: s.chat.clone()?,
+                    opened: s.created,
+                    folder: s.folder.clone(),
+                },
                 agent: s.agent.clone(),
-                folder: s.folder.clone(),
                 temporary: false,
                 version: Arc::default(),
             })
         });
         if let Some(owner) = &selected
-            && self.drafts.iter().any(|(id, _)| id == &owner.chat)
+            && self.drafts.iter().any(|(id, _)| id == &owner.thread.chat)
         {
             self.draft_owners
-                .entry(owner.chat.clone())
+                .entry(owner.thread.chat.clone())
                 .or_insert_with(|| owner.clone());
         }
+        selected
+    }
+
+    pub(crate) fn label_window_drafts(
+        &mut self,
+        files: &crate::files::Edits,
+        selected: Option<&DraftOwner>,
+    ) {
         for (chat, slot) in &mut self.window_drafts {
             if slot.owner.is_some() || slot.unidentified {
                 continue;
             }
-            let selected = selected.as_ref().filter(|s| s.chat == *chat);
-            let evidence = selected.map(|s| (s.opened, s.folder.as_str()));
+            let selected = selected.filter(|s| s.thread.chat == *chat);
+            let evidence = selected.map(|s| (s.thread.opened, s.thread.folder.as_str()));
             if let Some((opened, folder)) = files.legacy_window(chat, evidence) {
                 slot.owner = Some(DraftOwner {
-                    chat: chat.clone(),
-                    opened,
+                    thread: Thread {
+                        chat: chat.clone(),
+                        opened,
+                        folder,
+                    },
                     agent: selected.map(|s| s.agent.clone()).unwrap_or_default(),
-                    folder,
                     temporary: false,
                     version: Arc::default(),
                 });
@@ -327,7 +408,7 @@ impl Kept {
         }
     }
 
-    pub(super) fn window_slot(&self, row: &Row) -> Option<&String> {
+    pub(crate) fn window_slot(&self, row: &Row) -> Option<&String> {
         self.window_drafts.iter().find_map(|(key, slot)| {
             slot.owner
                 .as_ref()

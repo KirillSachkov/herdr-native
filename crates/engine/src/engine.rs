@@ -43,7 +43,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use talk::wire::{AgentRow, Call, News, Projects, Refusal, Request, Row, VERSION, WindowCall};
+use talk::wire::{
+    AgentRow, Call, CloseMode, News, Projects, Refusal, Request, Row, VERSION, WindowCall,
+};
 use talk::{Body, Command, Item, Model, Offers, Past, Phrase, Plan, TerminalProbe, Time};
 
 /// Views hear of changes at most so often.
@@ -64,6 +66,12 @@ const SORRY: Duration = Duration::from_secs(3);
 const PRINTED: u64 = 24_000;
 /// Files told for one search.
 const FOUND: usize = 200;
+
+enum Flush<'a> {
+    Frame,
+    Save,
+    Close { id: &'a str, keep_at: Option<Time> },
+}
 
 /// How long the engine waits for things. Tests are in a hurry.
 #[derive(Clone, Copy)]
@@ -2211,6 +2219,7 @@ impl Engine {
             | Request::Unread { chat }
             | Request::Reopen { chat }
             | Request::Close { chat }
+            | Request::CloseIf { chat, .. }
             | Request::StopAndClose { chat, .. } => chat,
             Request::Hello { .. } => unreachable!("answered above"),
         }
@@ -2280,20 +2289,45 @@ impl Engine {
             chat.look_around();
             self.touched.insert(id.clone());
         }
-        if matches!(
-            request,
-            Request::Close { .. } | Request::StopAndClose { .. }
-        ) && let Some(chat) = self.chats.get(&id)
+        if request.closing().is_some()
+            && let Some(chat) = self.chats.get(&id)
         {
             // Check before touching any children. Another window may have
             // sent a message since the last list update or the first press.
             let current = match request {
-                Request::StopAndClose { turn, .. } => turn == chat.list_turn(),
+                Request::StopAndClose { turn, .. }
+                | Request::CloseIf {
+                    mode: CloseMode::Stop(turn),
+                    ..
+                } => turn == chat.list_turn(),
                 _ => chat.can_close(),
             };
             if !current {
                 self.tell_rows(Some(client), vec![chat.row()], vec![]);
                 return Ok(Some(Refusal::StillWorking));
+            }
+            if let Request::CloseIf {
+                expected,
+                mode,
+                copy,
+                ..
+            } = request
+            {
+                let same = expected.generation == self.revision[0]
+                    && match expected.creating {
+                        Some(call) => {
+                            expected.opening == 0 && chat.created_by == Some((client, call))
+                        }
+                        None => expected.opening == chat.opening,
+                    };
+                let protected = mode == CloseMode::Sweep
+                    && (!copy
+                        || chat.watchers.iter().any(|id| *id != client)
+                        || self.clients.viewers(&id).iter().any(|id| *id != client));
+                if !same || copy != chat.is_bare_copy() || protected {
+                    self.tell_rows(Some(client), vec![chat.row()], vec![]);
+                    return Ok(Some(Refusal::InUse));
+                }
             }
             self.close_children(client, &id)?;
         }
@@ -2324,6 +2358,9 @@ impl Engine {
         let Some(chat) = self.chats.get_mut(&id) else {
             return Ok(Some(Refusal::NoChat));
         };
+        if matches!(request, Request::Copy { .. } | Request::New { .. }) {
+            chat.created_by = Some((client, to));
+        }
         // Check after the folder worker, the latest session read and the
         // other-program probe. Never reopen a closed chat for a batch.
         let request = if let Request::ResumeInterrupted {
@@ -2654,29 +2691,39 @@ impl Engine {
                 self.clients.tell(client, &news);
                 return Ok(None);
             }
-            Request::Close { .. } | Request::StopAndClose { .. } => {
+            Request::Close { .. } | Request::StopAndClose { .. } | Request::CloseIf { .. } => {
                 // Even an immediate reopen of a still-running idle host
                 // requires fresh confirmation of an outstanding draft.
                 chat.pause_later(talk::dispatch::Paused::Interrupted);
                 let wait = self.closing.len() < READY
-                    && matches!(request, Request::Close { .. })
+                    && matches!(
+                        request,
+                        Request::Close { .. }
+                            | Request::CloseIf {
+                                mode: CloseMode::Close,
+                                ..
+                            }
+                    )
                     && chat.pause_close();
                 let spoken = wait || chat.close(&self.home);
                 let ours = chat.kept.ours(false);
                 self.touched.insert(id.clone());
-                self.save()?;
+                let at = now();
+                if let Some(mark) = mark {
+                    self.receipts.record(mark, None, at);
+                }
+                self.flush(Flush::Close {
+                    id: &id,
+                    keep_at: spoken.then_some(at),
+                })?;
                 let chat = self.remove_chat(&id).expect("the closing chat");
                 self.touched.remove(&id);
-                match spoken {
-                    true => {
-                        self.closed.insert(id.clone(), ours);
-                        self.journal.close(&id, now())?;
-                        if wait {
-                            self.closing
-                                .insert(id.clone(), (Instant::now() + UNDO, chat));
-                        }
+                if spoken {
+                    self.closed.insert(id.clone(), ours);
+                    if wait {
+                        self.closing
+                            .insert(id.clone(), (Instant::now() + UNDO, chat));
                     }
-                    false => self.journal.remove(&id)?,
                 }
                 self.tell_rows(None, vec![], vec![id]);
                 return Ok(None);
@@ -2796,7 +2843,7 @@ impl Engine {
             self.save()?;
         }
         if now >= self.told + FRAME {
-            self.flush(false)?;
+            self.flush(Flush::Frame)?;
             self.told = now;
             self.failed_starts();
         }
@@ -2842,21 +2889,23 @@ impl Engine {
     /// On a state transition commit those positions and the bridge together
     /// before a window sees the question, answer or end of turn. Ordinary
     /// streaming frames still share one periodic write.
-    fn flush(&mut self, persist: bool) -> Result<()> {
+    fn flush(&mut self, how: Flush<'_>) -> Result<()> {
         let touched = std::mem::take(&mut self.touched);
         let pending: Vec<_> = touched
             .iter()
             .filter_map(|id| self.chats.get_mut(id).map(|chat| (id, chat.update())))
             .collect();
-        if persist {
-            self.commit_changes()?;
+        match how {
+            Flush::Frame => {}
+            Flush::Save => self.commit_changes(None)?,
+            Flush::Close { id, keep_at } => self.commit_changes(Some((id, keep_at)))?,
         }
         let rows: Vec<_> = pending
             .into_iter()
             .filter_map(|(id, update)| self.change(id, update))
             .collect();
         // An early save still leaves the chats to be driven by settle.
-        if persist {
+        if !matches!(how, Flush::Frame) {
             self.touched = touched;
         }
         if !rows.is_empty() {
@@ -2908,16 +2957,20 @@ impl Engine {
     }
 
     fn save(&mut self) -> Result<()> {
-        self.flush(true)
+        self.flush(Flush::Save)
     }
 
-    fn commit_changes(&mut self) -> Result<()> {
+    fn commit_changes(&mut self, closing: Option<(&str, Option<Time>)>) -> Result<()> {
         let mut chats: Vec<&mut Chat> =
             self.chats.values_mut().filter(|c| c.is_unsaved()).collect();
-        if !chats.is_empty() || self.receipts.changed {
+        if !chats.is_empty() || self.receipts.changed || closing.is_some() {
             self.journal.save(|to| {
                 self.receipts.save(to)?;
-                chats.iter_mut().try_for_each(|c| c.save(to))
+                chats.iter_mut().try_for_each(|c| c.save(to))?;
+                if let Some((id, keep_at)) = closing {
+                    to.close(id, keep_at)?;
+                }
+                Ok(())
             })?;
             self.receipts.changed = false;
             chats.iter_mut().for_each(|c| c.saved());

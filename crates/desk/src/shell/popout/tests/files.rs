@@ -131,11 +131,7 @@ fn cart(view: &mut VisualTestContext) {
 
 fn type_into(view: &mut VisualTestContext, text: &str) {
     press(view, "paper-body");
-    view.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-up"
-    } else {
-        "ctrl-home"
-    });
+    view.simulate_keystrokes(KEYS.home);
     write(view, text);
     assert!(view.debug_bounds("paper-save").is_some());
 }
@@ -167,6 +163,94 @@ fn copy(model: &Entity<Model>, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+fn switch_from_copy(desk: &mut Desktop, cx: &mut TestAppContext) {
+    activate(desk.main, cx);
+    press(&mut desk.top, "row-b");
+    assert_eq!(
+        desk.model.read_with(cx, |m, _| m.desk.page.clone()),
+        Page::Chat("b".into())
+    );
+}
+
+#[gpui::test]
+fn navigation_reclaims_an_empty_copy_after_the_last_window_is_closed(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let shop = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(home.path(), shop.path(), 1, cx);
+    copy(&desk.model, cx);
+    let mut other = desk.separate(cx);
+    let child = window(&desk.model, "a", cx);
+    copy(&child.update(cx, |s, _, _| s.model.clone()).unwrap(), cx);
+    other.simulate_keystrokes(KEYS.close_window);
+    cx.run_until_parked();
+    assert!(desk.peers.borrow()[0].tx.is_closed());
+    switch_from_copy(&mut desk, cx);
+    assert!(desk.top.debug_bounds("row-a").is_none());
+    assert!(desk.calls.borrow().iter().any(|r| matches!(r,Request::CloseIf {chat,copy:true,mode: talk::wire::CloseMode::Sweep,..} if chat == "a")));
+    desk.close(cx);
+}
+
+#[gpui::test]
+fn navigation_keeps_an_empty_copy_while_another_window_is_open(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let shop = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(home.path(), shop.path(), 1, cx);
+    copy(&desk.model, cx);
+    let mut other = desk.separate(cx);
+    let child = window(&desk.model, "a", cx);
+    copy(&child.update(cx, |s, _, _| s.model.clone()).unwrap(), cx);
+    switch_from_copy(&mut desk, cx);
+    assert!(desk.top.debug_bounds("row-a").is_some());
+    assert!(!desk.calls.borrow().iter().any(|r| r.closing() == Some("a")));
+    assert!(!desk.peers.borrow()[0].tx.is_closed());
+    activate(child, cx);
+    other.simulate_keystrokes(KEYS.close_window);
+    cx.run_until_parked();
+    activate(desk.main, cx);
+    press(&mut desk.top, "row-a");
+    switch_from_copy(&mut desk, cx);
+    assert!(desk.top.debug_bounds("row-a").is_none());
+    assert_eq!(
+        desk.calls
+            .borrow()
+            .iter()
+            .filter(|r| r.closing() == Some("a"))
+            .count(),
+        1
+    );
+    desk.close(cx);
+}
+
+#[gpui::test]
+fn navigation_respects_the_closed_windows_own_copy_draft(cx: &mut TestAppContext) {
+    for parked in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let shop = tempfile::tempdir().unwrap();
+        let mut desk = Desktop::new(home.path(), shop.path(), 1, cx);
+        copy(&desk.model, cx);
+        let mut other = desk.separate(cx);
+        let child = window(&desk.model, "a", cx);
+        copy(&child.update(cx, |s, _, _| s.model.clone()).unwrap(), cx);
+        write(&mut other, "cart");
+        if parked {
+            press(&mut other, "park-draft");
+        }
+        other.simulate_keystrokes(KEYS.close_window);
+        cx.run_until_parked();
+        assert!(desk.peers.borrow()[0].tx.is_closed());
+        switch_from_copy(&mut desk, cx);
+        assert!(desk.top.debug_bounds("row-a").is_some());
+        assert!(!desk.calls.borrow().iter().any(|r| r.closing() == Some("a")));
+        assert_eq!(field(desk.main, cx), "");
+        let mut other = desk.separate(cx);
+        if parked {
+            press(&mut other, "park-draft");
+        }
+        assert_eq!(field(window(&desk.model, "a", cx), cx), "cart");
+        desk.close(cx);
+    }
+}
+
 #[gpui::test]
 fn closing_a_copy_in_main_keeps_the_other_windows_message_and_file(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
@@ -183,16 +267,12 @@ fn closing_a_copy_in_main_keeps_the_other_windows_message_and_file(cx: &mut Test
     cart(&mut other);
     type_into(&mut other, "extra ");
     activate(desk.main, cx);
-    desk.top.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-w"
-    } else {
-        "ctrl-w"
-    });
+    desk.top.simulate_keystrokes(KEYS.close_window);
     let to = desk
         .calls
         .borrow()
         .iter()
-        .position(|r| matches!(r, Request::Close{chat} if chat=="a"))
+        .position(|r| r.closing() == Some("a"))
         .unwrap() as u64
         + 1;
     desk.lose_chat(cx);
@@ -226,13 +306,9 @@ fn closing_the_window_keeps_its_field_but_closing_the_copy_discards_only_its_own
     let child = window(&desk.model, "a", cx);
     copy(&child.update(cx, |s, _, _| s.model.clone()).unwrap(), cx);
     write(&mut other, "second request");
-    other.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-w"
-    } else {
-        "ctrl-w"
-    });
+    other.simulate_keystrokes(KEYS.close_window);
     cx.run_until_parked();
-    let closed = |r: &Request| matches!(r, Request::Close{chat} if chat=="a");
+    let closed = |r: &Request| r.closing() == Some("a");
     assert!(!desk.peers.borrow()[0].commands.borrow().iter().any(closed));
     assert!(desk.peers.borrow()[0].tx.is_closed());
     activate(desk.main, cx);
@@ -240,11 +316,7 @@ fn closing_the_window_keeps_its_field_but_closing_the_copy_discards_only_its_own
     let child = window(&desk.model, "a", cx);
     copy(&child.update(cx, |s, _, _| s.model.clone()).unwrap(), cx);
     assert_eq!(field(child, cx), "second request");
-    other.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-shift-backspace"
-    } else {
-        "ctrl-shift-backspace"
-    });
+    other.simulate_keystrokes(KEYS.close_thread);
     cx.run_until_parked();
     let child = desk.peers.borrow()[1].clone();
     let to = desk.calls.borrow().iter().position(closed);
@@ -831,4 +903,350 @@ fn files_and_changes_in_a_thread_window_validate_their_own_member(cx: &mut TestA
             .any(|r| matches!(r, Request::Changes { .. }))
     );
     desk.close(cx);
+}
+
+#[derive(Clone, Copy)]
+enum Replacement {
+    Missing,
+    Binary,
+    Folder,
+}
+
+fn conflict(desk: &Desktop, path: &str, cx: &mut TestAppContext) -> Option<String> {
+    let file = talk::Changed {
+        path: path.into(),
+        how: talk::How::Changed,
+        added: 1,
+        removed: 1,
+        version: "1".into(),
+    };
+    desk.model.read_with(cx, |m, cx| {
+        crate::files::FilesView::review_conflict(&m.desk, &desk.root, &[file], cx)
+    })
+}
+
+fn recover_without_text(replacement: Replacement, cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let shop = tempfile::tempdir().unwrap();
+    let path = shop.path().join("cart.txt");
+    fs::write(&path, "order").unwrap();
+    let mut desk = Desktop::new(home.path(), shop.path(), 1, cx);
+    let mut other = desk.separate(cx);
+    cart(&mut other);
+    type_into(&mut other, "extra ");
+    drop(other);
+    desk.close(cx);
+    fs::remove_file(&path).unwrap();
+    match replacement {
+        Replacement::Binary => fs::write(&path, [0, 255, 2, 3, 4]).unwrap(),
+        Replacement::Missing => {}
+        Replacement::Folder => fs::create_dir(&path).unwrap(),
+    }
+    let unchanged = || match replacement {
+        Replacement::Binary => assert_eq!(fs::read(&path).unwrap(), [0, 255, 2, 3, 4]),
+        Replacement::Missing => assert!(!path.exists()),
+        Replacement::Folder => assert!(fs::read_dir(&path).unwrap().next().is_none()),
+    };
+    let mut desk = Desktop::new(home.path(), shop.path(), 2, cx);
+    let reason = conflict(&desk, "cart.txt", cx).unwrap();
+    assert!(reason.contains("cart.txt"));
+    cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".into())));
+    press(&mut desk.top, "files-tab");
+    press(&mut desk.top, "closed-window-drafts");
+    press(&mut desk.top, "closed-window-draft-0");
+    assert!(desk.top.debug_bounds("recover-file-draft").is_none());
+    assert!(desk.top.debug_bounds("paper-save").is_none());
+    let clipboard = |cx: &mut TestAppContext| {
+        cx.update(|cx| cx.read_from_clipboard().and_then(|i| i.text()).unwrap())
+    };
+    assert_eq!(clipboard(cx), "kept");
+    press(&mut desk.top, "copy-window-draft");
+    assert_eq!(clipboard(cx), "extra order");
+    assert!(conflict(&desk, "cart.txt", cx).is_some());
+    unchanged();
+    press(&mut desk.top, "discard-window-draft");
+    press(&mut desk.top, "cancel-discard-window-draft");
+    assert!(conflict(&desk, "cart.txt", cx).is_some());
+    desk.close(cx);
+    let mut desk = Desktop::new(home.path(), shop.path(), 2, cx);
+    if desk.top.debug_bounds("files").is_none() {
+        press(&mut desk.top, "files-tab");
+    }
+    press(&mut desk.top, "closed-window-drafts");
+    press(&mut desk.top, "closed-window-draft-0");
+    press(&mut desk.top, "discard-window-draft");
+    press(&mut desk.top, "confirm-discard-window-draft");
+    assert!(conflict(&desk, "cart.txt", cx).is_none());
+    assert!(desk.top.debug_bounds("copy-window-draft").is_none());
+    if desk.top.debug_bounds("paper-back").is_some() {
+        press(&mut desk.top, "paper-back");
+    }
+    assert!(desk.top.debug_bounds("closed-window-drafts").is_none());
+    unchanged();
+    desk.close(cx);
+    let desk = Desktop::new(home.path(), shop.path(), 2, cx);
+    assert!(conflict(&desk, "cart.txt", cx).is_none());
+    assert_eq!(clipboard(cx), "extra order");
+    unchanged();
+    desk.close(cx);
+}
+
+#[gpui::test]
+fn a_deleted_path_still_offers_an_explicit_copy_of_the_windows_edits(cx: &mut TestAppContext) {
+    recover_without_text(Replacement::Missing, cx);
+}
+
+#[gpui::test]
+fn a_binary_replacement_is_untouched_when_the_user_rescues_a_draft(cx: &mut TestAppContext) {
+    recover_without_text(Replacement::Binary, cx);
+}
+
+#[gpui::test]
+fn a_folder_replacement_is_untouched_when_the_user_rescues_a_draft(cx: &mut TestAppContext) {
+    recover_without_text(Replacement::Folder, cx);
+}
+
+#[gpui::test]
+fn choosing_one_of_two_closed_windows_with_the_same_path_only_changes_that_draft(
+    cx: &mut TestAppContext,
+) {
+    let home = tempfile::tempdir().unwrap();
+    let shop = tempfile::tempdir().unwrap();
+    let path = shop.path().join("cart.txt");
+    fs::write(&path, "order").unwrap();
+    for (opened, text) in [(1, "early "), (2, "late ")] {
+        let mut desk = Desktop::new(home.path(), shop.path(), opened, cx);
+        let mut other = desk.separate(cx);
+        cart(&mut other);
+        type_into(&mut other, text);
+        drop(other);
+        desk.close(cx);
+    }
+    let mut desk = Desktop::new(home.path(), shop.path(), 3, cx);
+    if desk.top.debug_bounds("files").is_none() {
+        press(&mut desk.top, "files-tab");
+    }
+    press(&mut desk.top, "closed-window-drafts");
+    press(&mut desk.top, "closed-window-draft-1");
+    press(&mut desk.top, "copy-window-draft");
+    let clipboard = |cx: &mut TestAppContext| {
+        cx.update(|cx| cx.read_from_clipboard().and_then(|i| i.text()).unwrap())
+    };
+    assert_eq!(clipboard(cx), "late order");
+    press(&mut desk.top, "discard-window-draft");
+    press(&mut desk.top, "confirm-discard-window-draft");
+    assert!(conflict(&desk, "cart.txt", cx).is_some());
+    if desk.top.debug_bounds("paper-back").is_some() {
+        press(&mut desk.top, "paper-back");
+    }
+    press(&mut desk.top, "closed-window-drafts");
+    assert!(desk.top.debug_bounds("closed-window-draft-1").is_none());
+    press(&mut desk.top, "closed-window-draft-0");
+    press(&mut desk.top, "copy-window-draft");
+    assert_eq!(clipboard(cx), "early order");
+    desk.close(cx);
+    let mut desk = Desktop::new(home.path(), shop.path(), 1, cx);
+    let mut other = desk.separate(cx);
+    cart(&mut other);
+    assert!(other.debug_bounds("paper-save").is_some());
+    assert_eq!(fs::read_to_string(path).unwrap(), "order");
+    desk.close(cx);
+}
+
+#[gpui::test]
+fn restore_waits_while_the_first_file_draft_scan_is_pending(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let shop = tempfile::tempdir().unwrap();
+    let root = client::place::wire(shop.path());
+    let model = main_model(theme(), home.path().join("window.json"), Rc::default(), cx);
+    let main = cx.add_window(|w, cx| Shell::new(model.clone(), w, cx));
+    model.update(cx, |m, cx| m.hear(data(&root, 1, None), cx));
+    let blocked = |cx: &mut TestAppContext| {
+        model.read_with(cx, |m, cx| {
+            let file = talk::Changed {
+                path: "cart.txt".into(),
+                how: talk::How::Changed,
+                added: 1,
+                removed: 1,
+                version: "1".into(),
+            };
+            crate::files::FilesView::review_conflict(&m.desk, &root, &[file], cx).is_some()
+        })
+    };
+    assert!(blocked(cx));
+    cx.run_until_parked();
+    assert!(!blocked(cx));
+    main.update(cx, |_, w, _| w.remove_window()).unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_failed_file_draft_scan_explains_the_block_and_can_be_retried(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let shop = tempfile::tempdir().unwrap();
+    let edits = home.path().join("edits");
+    fs::write(&edits, "busy").unwrap();
+    let mut desk = Desktop::new(home.path(), shop.path(), 1, cx);
+    assert!(conflict(&desk, "cart.txt", cx).is_some());
+    press(&mut desk.top, "files-tab");
+    fs::remove_file(edits).unwrap();
+    press(&mut desk.top, "retry-file-drafts");
+    assert!(conflict(&desk, "cart.txt", cx).is_none());
+    assert!(desk.top.debug_bounds("files-search").is_some());
+    desk.close(cx);
+}
+
+#[gpui::test]
+fn the_latest_file_link_waits_for_drafts_only_on_its_original_page(cx: &mut TestAppContext) {
+    for leave in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let shop = tempfile::tempdir().unwrap();
+        fs::write(shop.path().join("cart.txt"), "order").unwrap();
+        let mut desk = Desktop::new(home.path(), shop.path(), 1, cx);
+        cart(&mut desk.top);
+        type_into(&mut desk.top, "extra ");
+        desk.close(cx);
+        let root = client::place::wire(shop.path());
+        let model = main_model(theme(), home.path().join("window.json"), Rc::default(), cx);
+        let main = cx.add_window(|w, cx| Shell::new(model.clone(), w, cx));
+        model.update(cx, |m, cx| {
+            assert!(!m.file_edits.borrow().ready());
+            m.hear(data(&root, 1, None), cx);
+            m.show_panel(crate::panel::Tab::Files, cx);
+            for path in ["other.txt", "cart.txt"] {
+                cx.emit(crate::model::Happened::File(crate::files::Ask {
+                    place: feed::places::Place::file(path.into(), None),
+                    from: None,
+                    source: Some("a".into()),
+                }));
+            }
+        });
+        if leave {
+            model.update(cx, |m, cx| m.go(Page::Chat("b".into()), cx));
+        }
+        let mut top = VisualTestContext::from_window(main.into(), cx);
+        activate(main, cx);
+        assert!(model.read_with(cx, |m, _| m.file_edits.borrow().ready()));
+        assert_eq!(top.debug_bounds("paper-save").is_some(), !leave);
+        assert_eq!(top.debug_bounds("paper-body").is_some(), !leave);
+        assert_eq!(
+            fs::read_to_string(shop.path().join("cart.txt")).unwrap(),
+            "order"
+        );
+        main.update(cx, |_, w, _| w.remove_window()).unwrap();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_same_words_in_a_newer_separate_field_survive_an_earlier_close(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let shop = tempfile::tempdir().unwrap();
+    let mut desk = Desktop::new(home.path(), shop.path(), 1, cx);
+    copy(&desk.model, cx);
+    let mut other = desk.separate(cx);
+    let child = window(&desk.model, "a", cx)
+        .update(cx, |s, _, _| s.model.clone())
+        .unwrap();
+    copy(&child, cx);
+    write(&mut other, "cart");
+    let field = desk.model.update(cx, |m, _| {
+        let row = m.desk.open().unwrap().clone();
+        let slot = m.desk.kept.window_slot(&row).unwrap().clone();
+        m.desk.kept.closing_field(&row, Some(slot)).unwrap()
+    });
+    child.update(cx, |m, cx| {
+        m.desk.keep_draft(m.desk.draft());
+        m.save(cx);
+    });
+    desk.model.update(cx, |m, _| {
+        field.accepted("a", &mut m.desk.kept);
+        assert!(
+            m.desk
+                .kept
+                .window_drafts
+                .values()
+                .any(|slot| slot.draft.text == "cart")
+        );
+    });
+    desk.close(cx);
+}
+
+#[gpui::test]
+fn an_unselected_copy_with_only_a_separate_file_draft_stays_listed_after_restart(
+    cx: &mut TestAppContext,
+) {
+    for order in [Startup::Files, Startup::List] {
+        unselected_copy(order, cx);
+    }
+}
+
+#[gpui::test]
+fn an_unselected_copy_closed_before_the_file_scan_ends_does_not_return(cx: &mut TestAppContext) {
+    unselected_copy(Startup::Closed, cx);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Startup {
+    Files,
+    List,
+    Closed,
+}
+
+fn unselected_copy(order: Startup, cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let shop = tempfile::tempdir().unwrap();
+    fs::write(shop.path().join("cart.txt"), "order").unwrap();
+    let mut desk = Desktop::new(home.path(), shop.path(), 1, cx);
+    copy(&desk.model, cx);
+    let mut other = desk.separate(cx);
+    let child = window(&desk.model, "a", cx)
+        .update(cx, |s, _, _| s.model.clone())
+        .unwrap();
+    copy(&child, cx);
+    cart(&mut other);
+    type_into(&mut other, "extra ");
+    other.simulate_keystrokes(KEYS.close_window);
+    cx.run_until_parked();
+    drop(other);
+    drop(child);
+    switch_from_copy(&mut desk, cx);
+    assert!(desk.top.debug_bounds("row-a").is_some());
+    desk.close(cx);
+    let model = main_model(theme(), home.path().join("window.json"), Rc::default(), cx);
+    let main = cx.add_window(|w, cx| Shell::new(model.clone(), w, cx));
+    if order == Startup::Files {
+        activate(main, cx);
+    }
+    let mut batch = data(&client::place::wire(shop.path()), 1, None);
+    for word in &mut batch {
+        if let Word::News(News::Rows { rows, .. }) = word {
+            for i in [0, 2] {
+                rows[i].copy = true;
+                rows[i].session = None;
+            }
+        }
+    }
+    model.update(cx, |m, cx| {
+        assert_eq!(m.file_edits.borrow().ready(), order == Startup::Files);
+        m.hear(batch, cx);
+        if order == Startup::Closed {
+            m.hear(
+                [Word::News(News::Rows {
+                    revision: [0; 2],
+                    rows: vec![],
+                    gone: vec!["a".into()],
+                })],
+                cx,
+            );
+        }
+    });
+    cx.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.desk.page, Page::Chat("b".into()));
+        assert_eq!(m.desk.row("a").is_some(), order != Startup::Closed);
+        assert!(m.desk.row("c").is_none());
+    });
+    main.update(cx, |_, w, _| w.remove_window()).unwrap();
+    cx.run_until_parked();
 }

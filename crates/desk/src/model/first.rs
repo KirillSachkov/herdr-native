@@ -1,6 +1,7 @@
 //! While the first sends await receipts, their row may exist only in
 //! this window. Keep their order and recipients, never their calls.
 use super::*;
+use crate::shell::popout::DraftOwner;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -8,6 +9,14 @@ pub(crate) struct FirstDrafts {
     folder: String,
     agent: String,
     confirmed: bool,
+    /// Once the first real row arrives, this owner survives Reopen and
+    /// restart. Never infer it from a later row bearing the same name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<DraftOwner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provisional: Option<Time>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    closed: bool,
     #[serde(skip)]
     origin: Origin,
     sent: Vec<Submission>,
@@ -37,15 +46,61 @@ impl FirstDrafts {
             folder: folder.into(),
             agent: agent.into(),
             confirmed: false,
+            owner: None,
+            provisional: None,
+            closed: false,
             origin: Origin::Restored,
             sent: Vec::new(),
         }
+    }
+
+    /// The main profile can outlive a separate window. A replacement
+    /// client must not wait for, or accept, the old client's tickets.
+    pub(crate) fn snapshot(&self) -> Self {
+        let mut saved = self.clone();
+        saved.origin = Origin::Restored;
+        for entry in &mut saved.sent {
+            entry.ticket = None;
+        }
+        saved
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.sent.is_empty()
+    }
+
+    pub(crate) fn has(&self, owner: &DraftOwner, agent: &str) -> bool {
+        self.owner.as_ref().is_some_and(|o| o.same_thread(owner))
+            && self.sent.iter().any(|entry| entry.agent == agent)
+    }
+
+    pub(crate) fn take(&mut self, agent: &str) -> Draft {
+        let mut draft = Draft::default();
+        for entry in self.sent.extract_if(.., |entry| entry.agent == agent) {
+            draft.append(entry.draft);
+        }
+        draft
     }
 
     /// An acknowledgement predating this connection cannot tell us
     /// whether a restarted engine kept an empty chat.
     pub(crate) fn reconnect(&mut self) {
         self.confirmed = false;
+    }
+
+    pub(crate) fn closed(&mut self) {
+        self.closed = true;
+    }
+
+    fn matches(&self, row: &Row, provisional: bool) -> bool {
+        self.owner.as_ref().map_or_else(
+            || {
+                provisional
+                    && self.folder == row.folder
+                    && self.provisional == Some(row.first_opened())
+            },
+            |owner| owner.owns(row),
+        )
     }
 
     fn recipient(&self, desk: &Desk, chat: &str) -> String {
@@ -59,6 +114,34 @@ impl FirstDrafts {
     }
 }
 
+impl crate::desk::Kept {
+    /// A locally created row can have a different timestamp from the
+    /// engine's. Bind it once, while this client still owns the creation.
+    pub(crate) fn observe_first(&mut self, row: &Row, provisional: bool) -> bool {
+        let chat = &row.chat;
+        let mut changed = false;
+        let group = self.first_drafts.get_mut(chat);
+        if let Some(group) = group
+            && group.owner.is_none()
+            && group.folder == row.folder
+            && !group.closed
+            && (provisional && matches!(group.origin, Origin::New(_))
+                || group.provisional == Some(row.first_opened()))
+        {
+            group.owner = Some(DraftOwner::new(row, None));
+            group.provisional = None;
+            changed = true;
+        }
+        let owner = self
+            .first_drafts
+            .get(chat)
+            .and_then(|g| g.owner.clone())
+            .or_else(|| self.draft_owners.get(chat).cloned());
+        changed |= self.identify_first(chat, owner);
+        changed
+    }
+}
+
 impl Model {
     /// Move the draft into the ordered group or leave it with its own call.
     pub(super) fn first_draft(
@@ -68,10 +151,14 @@ impl Model {
         ticket: u64,
         draft: Draft,
     ) -> Option<Draft> {
-        if !self.desk.kept.first_drafts.contains_key(chat) {
-            let Some(row) = self.desk.row(chat) else {
+        let Some(row) = self.desk.row(chat) else {
+            return Some(draft);
+        };
+        if let Some(group) = self.desk.kept.first_drafts.get(chat) {
+            if !group.matches(row, self.desk.provisional(chat)) {
                 return Some(draft);
-            };
+            }
+        } else {
             // Pressing Enter again after a refusal doesn't issue another
             // New. The original empty row can still disappear on restart.
             let origin = match create {
@@ -90,6 +177,8 @@ impl Model {
             let group = FirstDrafts {
                 origin,
                 confirmed: origin == Origin::Retry,
+                owner: (origin == Origin::Retry).then(|| DraftOwner::new(row, None)),
+                provisional: create.map(|_| row.first_opened()),
                 ..FirstDrafts::restored(&row.folder, &row.agent)
             };
             self.desk.kept.first_drafts.insert(chat.into(), group);
@@ -147,18 +236,18 @@ impl Model {
 
     pub(super) fn reconcile_first_drafts(&mut self, cx: &mut Context<Self>) {
         let ready = self.desk.has_list();
+        let mut changed = false;
         for (chat, mut group) in std::mem::take(&mut self.desk.kept.first_drafts) {
             if group.origin == Origin::Restored && !ready {
                 self.desk.kept.first_drafts.insert(chat, group);
                 continue;
             }
-            if ready
-                && !group.confirmed
-                && self.desk.row(&chat).is_some()
-                && !self.desk.provisional(&chat)
-            {
+            let row = self.desk.row(&chat);
+            let provisional = self.desk.provisional(&chat);
+            let same = row.is_none_or(|r| group.matches(r, provisional));
+            if ready && !group.confirmed && row.is_some() && same && !provisional {
                 group.confirmed = true;
-                self.save(cx);
+                changed = true;
             }
             if group.sent.iter().any(|entry| entry.ticket.is_some()) {
                 // A late refusal can still precede one already returned. A
@@ -166,23 +255,28 @@ impl Model {
                 self.desk.kept.first_drafts.insert(chat, group);
                 continue;
             }
-            let row = self.desk.row(&chat);
             let agent = group.recipient(&self.desk, &chat);
             // Group by destination in submission order, even when the
             // current field already belongs to a different recipient.
-            let same_folder = row.is_none_or(|row| row.folder == group.folder);
+            let available = same && !(group.closed && row.is_none());
             let uncertain = group.origin == Origin::Restored && !group.sent.is_empty();
-            let waiting = !group.confirmed
-                && (!ready
-                    || matches!(group.origin, Origin::New(id) if self.asked.contains_key(&id)));
+            // A positive receipt may precede the first real row. Until
+            // that row arrives the provisional timestamp is not an owner.
+            let waiting = if group.confirmed {
+                provisional && !group.closed
+            } else {
+                !ready || matches!(group.origin, Origin::New(id) if self.asked.contains_key(&id))
+            };
+            changed |= !group.sent.is_empty() || !waiting || !available;
             let mut replies = BTreeMap::<String, Draft>::new();
             for entry in group.sent.drain(..) {
                 replies.entry(entry.agent).or_default().append(entry.draft);
             }
             for (recipient, draft) in replies {
-                let here = recipient == agent && same_folder;
-                let saved = Parked::first(
-                    if same_folder {
+                let here = recipient == agent && available;
+                let owner = group.owner.clone().map(|o| o.for_agent(&recipient));
+                let mut saved = Parked::first(
+                    if available || owner.is_some() {
                         chat.clone()
                     } else {
                         String::new()
@@ -191,6 +285,7 @@ impl Model {
                     recipient,
                     draft,
                 );
+                saved.owner = owner;
                 if here {
                     self.desk
                         .kept
@@ -208,18 +303,19 @@ impl Model {
                     }
                     self.desk.kept.parked.push(saved);
                 }
-                self.save(cx);
             }
-            if waiting {
+            if waiting && available {
                 self.desk.kept.first_drafts.insert(chat, group);
                 continue;
             }
-            if !group.confirmed {
+            if !group.confirmed && available {
                 self.missing_creation(&chat, group.folder, agent, cx);
             }
             if uncertain {
                 self.say(tr::ACTION_NOT_CONFIRMED.get().into(), cx);
             }
+        }
+        if changed {
             self.save(cx);
         }
     }

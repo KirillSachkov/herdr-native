@@ -843,7 +843,12 @@ fn close_only_reaches_the_visible_chat_and_never_its_hidden_console(cx: &mut Tes
     scene.go(Page::Chat("a".into()));
     scene.asked();
     scene.keys("cmd-w");
-    assert!(scene.asked().contains(&Request::Close { chat: "a".into() }));
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::CloseIf { chat,mode: CloseMode::Close,..} if chat=="a"))
+    );
     assert!(ended.borrow().is_empty());
     assert!(scene.desk(|d| d.kept.consoles.contains_key("one")));
 }
@@ -1304,10 +1309,9 @@ fn closing_moves_the_next_row_without_waiting_for_the_engine(cx: &mut TestAppCon
         assert!(a < b);
         scene.keys("cmd-w");
         assert!(
-            scene
-                .asked()
-                .iter()
-                .any(|r| matches!(r,Request::Close{chat} if chat=="a"))
+            scene.asked().iter().any(
+                |r| matches!(r, Request::CloseIf { chat,mode: CloseMode::Close,..} if chat=="a")
+            )
         );
         assert!(!scene.sees("row-a"));
         assert_eq!(scene.sees("folding-out"), !still);
@@ -1384,7 +1388,10 @@ fn a_shortcut_during_a_restart_cannot_close_a_thread_later(cx: &mut TestAppConte
     assert!(!scene.sees("notice: It didn't work"));
     assert!(!scene.asked().iter().any(|r| matches!(
         r,
-        Request::Close { .. } | Request::StopAndClose { .. } | Request::Rename { .. }
+        Request::CloseIf { .. }
+            | Request::Close { .. }
+            | Request::StopAndClose { .. }
+            | Request::Rename { .. }
     )));
     scene.keys("enter");
     assert!(

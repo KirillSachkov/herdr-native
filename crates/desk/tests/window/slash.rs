@@ -641,11 +641,7 @@ fn a_side_answer_returns_as_a_quote_only_after_its_own_question(cx: &mut TestApp
     let (chat, to) = side(&mut scene);
     // Keep working in the original before the copy exists in the engine.
     scene.go(Page::Chat("a".into()));
-    assert!(
-        !requests(&mut scene)
-            .iter()
-            .any(|r| matches!(r, Request::Close { .. }))
-    );
+    assert!(!requests(&mut scene).iter().any(|r| r.closing().is_some()));
     scene.write("private draft");
     let question = send_side(&mut scene, &chat, to);
     scene.rows(

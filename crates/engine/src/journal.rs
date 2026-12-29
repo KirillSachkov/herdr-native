@@ -394,12 +394,6 @@ impl Journal {
         self.learn("active engine", &0u64)
     }
 
-    pub fn close(&self, chat: &str, at: Time) -> Result<()> {
-        let change = "UPDATE chats SET closed = ? WHERE id = ?";
-        self.0.execute(change, params![at as i64, chat])?;
-        Ok(())
-    }
-
     pub fn closed<T: DeserializeOwned>(&self, chat: &str) -> Result<T> {
         let row: String = self.0.query_row(
             "SELECT data FROM chats WHERE id = ? AND closed IS NOT NULL",
@@ -443,6 +437,18 @@ fn learn(database: &Connection, name: &str, fact: &impl Serialize) -> Result<()>
 }
 
 impl Writer<'_> {
+    /// An empty conversation leaves no record. Either outcome belongs
+    /// to the same transaction as the requesting window's receipt.
+    pub fn close(&self, chat: &str, keep_at: Option<Time>) -> Result<()> {
+        if let Some(at) = keep_at {
+            let change = "UPDATE chats SET closed = ? WHERE id = ?";
+            self.0.execute(change, params![at as i64, chat])?;
+        } else {
+            self.0.execute("DELETE FROM chats WHERE id = ?", [chat])?;
+        }
+        Ok(())
+    }
+
     pub fn learn(&self, name: &str, fact: &impl Serialize) -> Result<()> {
         learn(&self.0, name, fact)
     }
@@ -702,7 +708,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(j.reopen::<Value>("a").unwrap(), None);
-        j.close("a", 5).unwrap();
+        j.save(|w| w.close("a", Some(5))).unwrap();
         assert_eq!(
             j.records::<Value>(false, |_, _| true).unwrap(),
             Vec::<Value>::new()

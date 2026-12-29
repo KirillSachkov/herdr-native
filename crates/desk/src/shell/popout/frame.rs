@@ -44,16 +44,12 @@ impl Shell {
         let Some(owner) = &model.read(cx).windows.owner else {
             return;
         };
-        let chat = owner.chat.clone();
-        let opened = owner.opened;
-        let folder = owner.folder.clone();
+        let appearance = owner.appearance.clone();
         let mut title = None;
         cx.observe_in(model, window, move |_, m, window, cx| {
             let m = m.read(cx);
-            if m.desk.page.chat() != Some(chat.as_str())
-                || m.desk
-                    .open()
-                    .is_some_and(|r| r.opened != opened || r.folder != folder)
+            if m.desk.page.chat() != Some(appearance.thread.chat.as_str())
+                || m.desk.open().is_some_and(|r| !appearance.owns(r))
             {
                 // The engine closed the only thread this window can own.
                 // Never let an adjacent row inherit its editor.
@@ -70,7 +66,7 @@ impl Shell {
 
     pub(crate) fn return_button(&self, look: Look, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let parent = self.model.read(cx).windows.owner.as_ref()?;
-        let chat = parent.chat.clone();
+        let chat = parent.appearance.thread.chat.clone();
         Some(
             in_bar(button(
                 "return-main".into(),

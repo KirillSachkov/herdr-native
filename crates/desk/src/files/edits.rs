@@ -1,6 +1,12 @@
 //! Texts the person has changed and not saved, one file each: they outlive the
 //! view, the thread and the window.
 
+mod transfer;
+
+use crate::desk::Thread as Window;
+use crate::shell::popout::DraftOwner;
+use feed::lang::book as tr;
+use gpui::AppContext;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -27,41 +33,84 @@ impl Edit {
     }
 }
 
+#[derive(Default)]
+enum Loading {
+    #[default]
+    Ready,
+    Reading,
+    Failed(String, Option<Box<DraftOwner>>),
+}
+
+/// Plain data crosses from the disk worker. The editors and their shared
+/// writers belong to the UI thread.
+#[derive(Default)]
+struct Loaded {
+    main: BTreeMap<PathBuf, Edit>,
+    windows: BTreeMap<Window, BTreeMap<PathBuf, Edit>>,
+}
+
+/// An offer cannot survive editing back to the same words, or closing and
+/// opening a new editor whose first edit also had revision one.
+#[derive(Clone, Default)]
+struct Revision(Arc<()>);
+
+impl PartialEq for Revision {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Revision {}
+
 pub struct Edits {
+    loading: Loading,
+    /// Otherwise invisible copies waiting for the first file scan.
+    unlisted: BTreeMap<String, Row>,
     all: BTreeMap<PathBuf, Edit>,
-    revision: u64,
+    revision: Revision,
     disk: Disk,
     // The main window keeps the drafts of closed windows, without keeping
     // their views or connections alive. Only the main window has children.
     windows: BTreeMap<Window, Rc<RefCell<Edits>>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-struct Window {
-    chat: String,
-    opened: talk::Time,
-    // Preserve the digest of profiles from before the folder was recorded.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    folder: String,
-}
-
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Offer {
     window: Window,
-    revision: u64,
+    revision: Revision,
+    target: Revision,
     destination: u64,
+}
+
+impl Offer {
+    fn time(&self) -> jiff::ZonedDateTime {
+        jiff::Timestamp::from_millisecond(self.window.opened as i64)
+            .unwrap_or_default()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+    }
+
+    pub(super) fn label(&self) -> String {
+        let short: String = talk::one_line(&self.window.chat).chars().take(8).collect();
+        format!("{} · {short}", self.time().strftime("%d.%m %H:%M"))
+    }
+
+    pub(super) fn details(&self, full: &Path) -> String {
+        let path = talk::one_line(&client::place::wire(full));
+        let at = self.time().strftime("%d.%m.%Y %H:%M:%S").to_string();
+        let id = talk::one_line(&self.window.chat);
+        format!("{path}\n{at}.{:03}\n{id}", self.window.opened % 1000)
+    }
 }
 
 impl Window {
     fn matches(&self, row: &Row, edits: &Edits) -> bool {
-        row.chat == self.chat
-            && row.first_opened() == self.opened
-            && (row.folder == self.folder
-                || self.folder.is_empty()
-                    && edits
-                        .all
-                        .values()
-                        .all(|edit| edit.root == row.folder || edit.root == row.checkout))
+        self.owns(row)
+            || self.folder.is_empty()
+                && self.chat == row.chat
+                && self.opened == row.first_opened()
+                && edits
+                    .all
+                    .values()
+                    .all(|edit| edit.root == row.folder || edit.root == row.checkout)
     }
 }
 
@@ -81,11 +130,16 @@ pub struct Disk {
     window: Option<Window>,
     waits: Arc<Mutex<HashMap<PathBuf, Option<Edit>>>>,
     writes: Arc<Mutex<()>>,
+    active: Arc<Mutex<HashMap<PathBuf, Arc<()>>>>,
 }
 
 impl Disk {
     fn file(&self, folder: &Path, full: &Path) -> PathBuf {
-        if let Some(window) = &self.window {
+        Self::path(self.window.as_ref(), folder, full)
+    }
+
+    fn path(source: Option<&Window>, folder: &Path, full: &Path) -> PathBuf {
+        if let Some(window) = source {
             let key = serde_json::to_vec(&(window, full)).expect("paths from the wire");
             return folder.join(format!("window-{:x}.json", Sha256::digest(key)));
         }
@@ -135,49 +189,156 @@ impl Disk {
     }
 }
 
-impl Edits {
-    /// `folder`: where they are kept. None: nowhere.
-    pub fn new(folder: Option<PathBuf>) -> Self {
-        let mut edits = Self::empty(folder.clone(), None);
-        let files = folder.iter().filter_map(|f| fs::read_dir(f).ok());
-        let files = files.flatten().flatten().map(|entry| entry.path());
-        let files = files.filter(|f| f.extension().is_some_and(|e| e == "json"));
-        for file in files {
-            if !file.symlink_metadata().is_ok_and(|m| m.is_file()) {
+impl Loaded {
+    fn read(folder: &Path) -> io::Result<Self> {
+        let mut loaded = Self::default();
+        let files = match fs::read_dir(folder) {
+            Ok(files) => files,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(loaded),
+            Err(e) => return Err(e),
+        };
+        for entry in files {
+            let entry = entry?;
+            let file = entry.path();
+            if file.extension().is_none_or(|e| e != "json") || !entry.file_type()?.is_file() {
                 continue;
             }
-            let Ok(bytes) = fs::read(&file) else { continue };
-            if file
-                .file_name()
-                .is_some_and(|n| n.as_encoded_bytes().starts_with(b"window-"))
-            {
+            let bytes = fs::read(&file)?;
+            if entry.file_name().as_encoded_bytes().starts_with(b"window-") {
                 let Ok(Saved { window, edit }) = serde_json::from_slice::<Saved<Edit>>(&bytes)
                 else {
                     continue;
                 };
-                let slot = edits.window(window);
-                let mut slot = slot.borrow_mut();
                 let full = edit.full();
-                if slot.disk.file(file.parent().unwrap(), &full) == file {
-                    slot.all.insert(full, edit);
+                if Disk::path(Some(&window), folder, &full) == file {
+                    loaded.windows.entry(window).or_default().insert(full, edit);
                 }
             } else if let Ok(edit) = serde_json::from_slice::<Edit>(&bytes) {
-                edits.all.insert(edit.full(), edit);
+                loaded.main.insert(edit.full(), edit);
             }
+        }
+        Ok(loaded)
+    }
+}
+
+impl crate::Model {
+    /// The last view of a closed window can vanish before its background
+    /// write completes. Wait for those writers too when the app quits.
+    pub(crate) fn flush_writers(&self, cx: &gpui::App) -> gpui::Task<()> {
+        let edits = self.file_edits.borrow();
+        let mut writers = vec![edits.disk()];
+        for window in edits.windows.values() {
+            let slot = window.borrow();
+            if !slot.disk.idle() {
+                writers.push(slot.disk());
+            }
+        }
+        cx.background_spawn(async move {
+            for writer in writers {
+                writer.write();
+            }
+        })
+    }
+
+    pub(crate) fn load_file_edits(&mut self, cx: &mut gpui::Context<Self>) {
+        let mut edits = self.file_edits.borrow_mut();
+        let selected = match &mut edits.loading {
+            Loading::Ready => self.desk.kept.label_main_draft(),
+            Loading::Reading => return,
+            Loading::Failed(_, selected) => selected.take().map(|o| *o),
+        };
+        let Some(folder) = edits.disk.folder.clone() else {
+            self.desk
+                .kept
+                .label_window_drafts(&edits, selected.as_ref());
+            return;
+        };
+        edits.loading = Loading::Reading;
+        let read = cx.background_spawn(async move { Loaded::read(&folder) });
+        cx.spawn(async move |model, cx| {
+            let loaded = read.await;
+            let _ = model.update(cx, |m, cx| {
+                let mut edits = m.file_edits.borrow_mut();
+                match loaded {
+                    Ok(loaded) => {
+                        edits.restore(loaded);
+                        m.desk.kept.label_window_drafts(&edits, selected.as_ref());
+                        for (_, row) in std::mem::take(&mut edits.unlisted) {
+                            if m.desk.row(&row.chat).is_none()
+                                && (edits.has_separate(&row)
+                                    || m.desk.kept.window_slot(&row).is_some())
+                            {
+                                m.desk.received_copy(row);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        edits.loading = Loading::Failed(e.to_string(), selected.map(Box::new))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Edits {
+    pub(crate) fn pending(folder: Option<PathBuf>) -> Self {
+        Self::empty(folder, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(folder: Option<PathBuf>) -> Self {
+        let mut edits = Self::pending(folder.clone());
+        if let Some(folder) = folder
+            && let Ok(loaded) = Loaded::read(&folder)
+        {
+            edits.restore(loaded);
         }
         edits
     }
 
+    fn restore(&mut self, loaded: Loaded) {
+        self.all = loaded.main;
+        for (window, all) in loaded.windows {
+            self.window(window).borrow_mut().all = all;
+        }
+        self.loading = Loading::Ready;
+    }
+
+    pub(crate) fn ready(&self) -> bool {
+        matches!(self.loading, Loading::Ready)
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        matches!(self.loading, Loading::Failed(..))
+    }
+
+    pub(crate) fn unavailable(&self) -> Option<String> {
+        match &self.loading {
+            Loading::Ready => None,
+            Loading::Reading => Some(tr::READING_FILE_DRAFTS.get().into()),
+            Loading::Failed(error, _) => {
+                Some(format!("{} · {error}", tr::FILE_DRAFTS_UNAVAILABLE.get()))
+            }
+        }
+    }
+
     fn empty(folder: Option<PathBuf>, window: Option<Window>) -> Self {
         Self {
+            loading: Loading::Ready,
+            unlisted: BTreeMap::new(),
             all: BTreeMap::new(),
-            revision: 0,
+            revision: Revision::default(),
             windows: BTreeMap::new(),
             disk: Disk {
                 folder,
                 window,
                 waits: Arc::default(),
                 writes: Arc::default(),
+                active: Arc::default(),
             },
         }
     }
@@ -215,13 +376,48 @@ impl Edits {
             let edits = slot.borrow();
             Rc::strong_count(slot) > 1 || !edits.all.is_empty() || !edits.disk.idle()
         });
-        self.window(self.key(row))
+        let slot = self.window(self.key(row));
+        slot.borrow_mut().revision = Revision::default();
+        {
+            let source = slot.borrow();
+            source
+                .disk
+                .active
+                .lock()
+                .expect("no panic with it held")
+                .retain(|path, _| !source.all.contains_key(path));
+        }
+        slot
     }
 
     pub fn has_separate(&self, row: &Row) -> bool {
         self.windows
             .get(&self.key(row))
             .is_some_and(|edits| !edits.borrow().all.is_empty())
+    }
+
+    /// The first list and file scan can finish in either order. Never
+    /// show a stray empty copy, or bring back a row closed during the scan.
+    pub(crate) fn keep_copies<'a>(
+        &'a mut self,
+        snapshot: bool,
+        rows: &[Row],
+        gone: &[String],
+    ) -> impl FnMut(&Row) -> bool + use<'a> {
+        if snapshot {
+            self.unlisted.clear();
+        } else if !self.unlisted.is_empty() {
+            for chat in rows.iter().map(|row| &row.chat).chain(gone) {
+                self.unlisted.remove(chat);
+            }
+        }
+        move |row| {
+            if self.ready() {
+                return self.has_separate(row);
+            }
+            self.unlisted.insert(row.chat.clone(), row.clone());
+            false
+        }
     }
 
     pub(crate) fn legacy_window(
@@ -280,59 +476,55 @@ impl Edits {
         }
     }
 
-    /// Just the owner and revision during layout. Copy text only on demand.
-    pub(super) fn offer(&self, full: &Path, model: &crate::Model) -> Option<Offer> {
-        if self.all.contains_key(full) {
-            return None;
+    fn offer_for(&self, model: &crate::Model, window: &Window, source: &Edits) -> Offer {
+        Offer {
+            window: window.clone(),
+            revision: source.revision.clone(),
+            target: self.revision.clone(),
+            destination: model.draft_epoch,
         }
+    }
+
+    pub(super) fn has_closed(&self, root: &str, model: &crate::Model) -> bool {
+        self.closed(model)
+            .any(|(_, slot)| slot.borrow().paths(root).next().is_some())
+    }
+
+    pub(super) fn choices(&self, root: &str, model: &crate::Model) -> Vec<(String, Offer)> {
+        let mut choices = Vec::new();
+        for (window, slot) in self.closed(model) {
+            let source = slot.borrow();
+            for path in source.paths(root) {
+                choices.push((path.into(), self.offer_for(model, window, &source)));
+            }
+        }
+        choices
+    }
+
+    /// Just the owner and revision during layout. Copy text only on demand.
+    pub(super) fn offer(
+        &self,
+        root: &str,
+        full: &Path,
+        choice: Option<&Offer>,
+        model: &crate::Model,
+    ) -> Option<Offer> {
         self.closed(model).find_map(|(window, slot)| {
-            let edits = slot.borrow();
-            edits.all.contains_key(full).then(|| Offer {
-                window: window.clone(),
-                revision: edits.revision,
-                destination: model.draft_epoch,
-            })
+            if choice.is_some_and(|choice| &choice.window != window) {
+                return None;
+            }
+            let source = slot.borrow();
+            let edit = source.of(full)?;
+            (edit.root == root).then(|| self.offer_for(model, window, &source))
         })
     }
 
-    pub(super) fn transfer(&self, full: &Path, offer: &Offer) -> Option<(PathBuf, Edit)> {
-        let file = self.disk.file(self.disk.folder.as_deref()?, full);
+    pub(super) fn offered(&self, full: &Path, offer: &Offer) -> Option<Edit> {
         let src = self.windows.get(&offer.window)?.borrow();
-        Some((file, src.of(full)?.clone()))
-    }
-
-    /// Publish first, never replacing an existing draft. A failed transfer
-    /// leaves the original available, including after a restart.
-    pub(super) fn accept(
-        &mut self,
-        full: &Path,
-        offer: &Offer,
-        publish: impl FnOnce() -> io::Result<()>,
-    ) -> io::Result<Disk> {
-        let busy = || io::Error::from(io::ErrorKind::WouldBlock);
-        let _one = self.disk.writes.try_lock().map_err(|_| busy())?;
-        if self.all.contains_key(full)
-            || self
-                .disk
-                .waits
-                .lock()
-                .expect("no panic with it held")
-                .contains_key(full)
-        {
-            return Err(busy());
+        if self.revision != offer.target || src.revision != offer.revision {
+            return None;
         }
-        let mut src = self
-            .windows
-            .get(&offer.window)
-            .ok_or_else(busy)?
-            .borrow_mut();
-        let edit = src
-            .of(full)
-            .filter(|_| src.revision == offer.revision)
-            .ok_or_else(busy)?;
-        publish()?;
-        self.all.insert(full.to_owned(), edit.clone());
-        Ok(src.put(full, None).expect("transferred edit"))
+        src.of(full).cloned()
     }
 
     /// The main view can see a closed editor's draft too.
@@ -347,7 +539,6 @@ impl Edits {
     }
 
     pub fn warning(&self, desk: &crate::Desk, path: &str) -> String {
-        use feed::lang::book as tr;
         let warning = tr::SAVE_EDITS_BEFORE_RESTORE.get();
         let Some(window) = &self.disk.window else {
             return warning.into();
@@ -357,8 +548,8 @@ impl Edits {
             return format!(
                 "{warning} · {} · {} · {}",
                 tr::FILES.get(),
-                talk::one_line(path),
-                tr::RESTORE.get()
+                tr::CLOSED_WINDOW_DRAFTS.get(),
+                talk::one_line(path)
             );
         };
         let title = crate::words::called(&row.title);
@@ -384,7 +575,12 @@ impl Edits {
         if self.all.get(full) == edit.as_ref() {
             return None;
         }
-        self.revision += 1;
+        self.revision = Revision::default();
+        self.disk
+            .active
+            .lock()
+            .expect("no panic with it held")
+            .remove(full);
         match edit.clone() {
             Some(edit) => _ = self.all.insert(full.to_owned(), edit),
             None => _ = self.all.remove(full),
@@ -423,7 +619,6 @@ mod tests {
 
     #[gpui::test]
     fn a_remote_cwd_is_never_an_invitation_to_recover_a_local_file(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
         let model = cx.new(|cx| crate::Model::new(|_| 1, None, cx));
         model.update(cx, |m, cx| {
             let edit = Edit {
@@ -438,10 +633,12 @@ mod tests {
                 .separate(&row("lost", 1))
                 .borrow_mut()
                 .put(&path, Some(edit));
-            assert!(edits.offer(&path, m).is_none());
+            assert!(edits.offer("/w/shop", &path, None, m).is_none());
             m.desk.here();
             m.desk.rows_came(Vec::new(), &[]);
-            assert!(edits.offer(&path, m).is_some());
+            assert!(m.file_edits.borrow().ready());
+            assert!(edits.offer("/w/shop", &path, None, m).is_some());
+            assert!(edits.offer("/w/site", &path, None, m).is_none());
             m.attach_console(
                 crate::Console::remote("peer/main".into(), "/w/shop".into(), 5).unwrap(),
                 None,
@@ -449,7 +646,7 @@ mod tests {
                 cx,
             );
             assert_eq!(m.remote_machine(), Some("peer"));
-            assert!(edits.offer(&path, m).is_none());
+            assert!(edits.offer("/w/shop", &path, None, m).is_none());
             let mut paths = std::collections::HashSet::new();
             edits.closed_paths("/w/shop", m, &mut paths);
             assert!(paths.is_empty());
@@ -479,7 +676,32 @@ mod tests {
     }
 
     #[test]
-    fn window_names_cannot_choose_paths_and_a_late_save_cannot_remove_newer_text() {
+    fn a_late_save_cannot_remove_newer_text_or_a_different_base() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("edits");
+        let mut main = Edits::new(Some(folder.clone()));
+        let chat = "shop";
+        let slot = main.separate(&row(chat, 3));
+        let mut edits = slot.borrow_mut();
+        let edit = Edit {
+            root: "/w/shop".into(),
+            path: "a.rs".into(),
+            text: "latest".into(),
+            version: "two".into(),
+        };
+        let path = edit.full();
+        edits.put(&path, Some(edit.clone())).unwrap().write();
+        assert!(edits.saved(&path, Some("two"), "earlier").is_none());
+        assert!(edits.saved(&path, Some("one"), "latest").is_none());
+        let mut again = Edits::new(Some(folder));
+        assert_eq!(
+            again.separate(&row(chat, 3)).borrow().of(&path),
+            Some(&edit)
+        );
+    }
+
+    #[test]
+    fn window_names_cannot_choose_paths_or_impersonate_another_draft() {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().join("edits");
         let mut main = Edits::new(Some(folder.clone()));
@@ -494,8 +716,6 @@ mod tests {
         };
         let path = edit.full();
         edits.put(&path, Some(edit.clone())).unwrap().write();
-        assert!(edits.saved(&path, Some("two"), "earlier").is_none());
-        assert!(edits.saved(&path, Some("one"), "latest").is_none());
         let files = fs::read_dir(&folder)
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
@@ -547,6 +767,54 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(files[0].metadata().unwrap().permissions().mode() & 0o077, 0);
         }
+    }
+
+    #[gpui::test]
+    fn quitting_after_a_window_closed_drains_its_latest_pending_write(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let home = tempfile::tempdir().unwrap();
+        let model =
+            cx.new(|cx| crate::Model::new(|_| 1, Some(home.path().join("window.json")), cx));
+        cx.run_until_parked();
+        let edit = Edit {
+            root: "/w/shop".into(),
+            path: "cart.txt".into(),
+            text: "latest".into(),
+            version: "one".into(),
+        };
+        let owner = row("copy", 4);
+        let full = edit.full();
+        let delayed = model.update(cx, |m, _| {
+            let slot = m.file_edits.borrow_mut().separate(&owner);
+            let delayed = slot
+                .borrow_mut()
+                .put(
+                    &full,
+                    Some(Edit {
+                        text: "old".into(),
+                        ..edit.clone()
+                    }),
+                )
+                .unwrap();
+            slot.borrow_mut().put(&full, Some(edit.clone()));
+            delayed
+        });
+        model.update(cx, |m, cx| {
+            m.save_now();
+            m.flush_writers(cx).detach();
+        });
+        cx.run_until_parked();
+        let restored = || {
+            Edits::new(Some(home.path().join("edits")))
+                .separate(&owner)
+                .borrow()
+                .of(&full)
+                .cloned()
+        };
+        assert_eq!(restored().as_ref(), Some(&edit));
+        delayed.write();
+        assert_eq!(restored().as_ref(), Some(&edit));
     }
 
     #[test]

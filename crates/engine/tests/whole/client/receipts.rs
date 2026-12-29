@@ -99,6 +99,163 @@ fn asking(rig: &Rig) -> View {
 }
 
 #[test]
+fn a_lost_close_can_only_query_its_own_result() {
+    for stop in [false, true] {
+        let rig = Rig::new(
+            if stop {
+                "lost-stop-close"
+            } else {
+                "lost-close"
+            },
+            USUAL,
+        );
+        let mut other = rig.view();
+        other.begin(&rig, "claude");
+        let mut window = Window::open(&rig);
+        let chat = CHAT.to_owned();
+        let close = if stop {
+            Request::StopAndClose { chat, turn: 0 }
+        } else {
+            Request::Close { chat }
+        };
+        let (to, _) = window.submit(close);
+        assert_eq!(other.ask(Request::Close { chat: CHAT.into() }), None);
+        other.begin(&rig, "codex");
+        assert_eq!(window.disconnect(to), Some(Refusal::NotReceived));
+        other.watch();
+        assert_eq!(other.now().row().agent, "codex");
+    }
+}
+
+#[test]
+fn a_negative_receipt_prevents_a_delayed_conditional_close() {
+    let rig = Rig::new("close-reserved", USUAL);
+    let mut peer = rig.view();
+    peer.begin(&rig, "claude");
+    peer.send("1", "shop", true);
+    let before = peer.answered("shop");
+    let mut window = Window::open(&rig);
+    let (to, mut line) = window.submit(before.row().close_request(
+        before.revision[0],
+        None,
+        CloseMode::Close,
+    ));
+    assert_eq!(window.disconnect(to), Some(Refusal::NotReceived));
+    line["id"] = 7001.into();
+    peer.raw(line);
+    assert_eq!(peer.reply(7001), Some(Refusal::NotReceived));
+    peer.watch();
+    assert_eq!(peer.now().texts(), ["Done: shop"]);
+}
+
+#[test]
+fn a_refused_conditional_close_cannot_become_successful_after_disconnect() {
+    let mut rig = Rig::new("close-refused", USUAL);
+    let mut peer = rig.view();
+    peer.begin(&rig, "claude");
+    peer.send("1", "shop", true);
+    let before = peer.answered("shop");
+    let mut window = Window::open(&rig);
+    let (to, mut line) = window.submit(before.row().close_request(
+        before.revision[0],
+        None,
+        CloseMode::Close,
+    ));
+    assert_eq!(peer.ask(Request::Close { chat: CHAT.into() }), None);
+    line["id"] = 7001.into();
+    peer.raw(line.clone());
+    assert_eq!(peer.reply(7001), Some(Refusal::NoChat));
+    assert_eq!(peer.ask(Request::Reopen { chat: CHAT.into() }), None);
+    rig.crash();
+    rig.again();
+    assert_eq!(window.disconnect(to), Some(Refusal::NoChat));
+    let mut again = rig.view();
+    again.raw(line);
+    assert_eq!(again.reply(7001), Some(Refusal::NoChat));
+    again.watch();
+    assert_eq!(again.now().texts(), ["Done: shop"]);
+}
+
+#[test]
+fn a_close_receipt_can_only_retire_the_watch_it_closed() {
+    let rig = Rig::new("close-ticket", USUAL);
+    let mut window = Window::open(&rig);
+    let watch = || Request::Watch { chat: CHAT.into() };
+    let close = || Request::Close { chat: CHAT.into() };
+    let flush = |window: &mut Window| {
+        let (end, _) = window.submit(Request::Seen { chat: CHAT.into() });
+        window.reply(end, None);
+        assert_eq!(reply(&window.heard, end), None);
+    };
+    let send_page = |window: &mut Window, ticket, start| {
+        let news = News::Chat {
+            chat: CHAT.into(),
+            start,
+            items: vec![],
+            head: Box::new(Head {
+                watch: Some(ticket),
+                ..Head::default()
+            }),
+        };
+        writeln!(
+            window.socket.get_mut(),
+            "{}",
+            serde_json::to_string(&news).unwrap()
+        )
+        .unwrap();
+    };
+    let (a, _) = window.submit(watch());
+    window.reply(a, None);
+    let (first, _) = window.submit(close());
+    send_page(&mut window, a, 11);
+    window.reply(first, None);
+    send_page(&mut window, a, 12);
+    flush(&mut window);
+    let (b, _) = window.submit(watch());
+    window.reply(b, None);
+    let (second, _) = window.submit(close());
+    let (c, _) = window.submit(watch());
+    window.reply(c, None);
+    window.reply(second, None);
+    send_page(&mut window, c, 23);
+    flush(&mut window);
+    let (third, _) = window.submit(close());
+    let (stop, _) = window.submit(Request::Unwatch { chat: CHAT.into() });
+    window.reply(stop, None);
+    window.reply(third, Some(Refusal::StillWorking));
+    send_page(&mut window, c, 24);
+    flush(&mut window);
+    let words = window.heard.0.lock().unwrap();
+    let pages: Vec<_> = words
+        .iter()
+        .filter_map(|word| match word {
+            Word::News(News::Chat { start, .. }) => Some(*start),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pages, [11, 23]);
+}
+
+#[test]
+fn an_accepted_close_does_not_repeat_after_an_undo_and_a_restart() {
+    let mut rig = Rig::new("closed-once", USUAL);
+    let mut other = rig.view();
+    other.begin(&rig, "claude");
+    other.send("1", "shop", true);
+    other.answered("shop");
+    let mut window = Window::open(&rig);
+    let (to, line) = window.submit(Request::Close { chat: CHAT.into() });
+    accepted(&mut other, line);
+    assert_eq!(other.ask(Request::Reopen { chat: CHAT.into() }), None);
+    rig.crash();
+    rig.again();
+    assert_eq!(window.disconnect(to), None);
+    let mut reopened = rig.view();
+    reopened.watch();
+    assert_eq!(reopened.now().texts(), ["Done: shop"]);
+}
+
+#[test]
 fn a_send_lost_before_it_reached_the_engine_stays_unsent() {
     let rig = Rig::new("not-written", USUAL);
     let mut other = asking(&rig);

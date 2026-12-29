@@ -89,7 +89,8 @@ fn two_threads_keep_separate_positions_and_drafts_when_focus_or_width_changes(
             .filter(|r| {
                 matches!(
                     r,
-                    Request::Close { .. }
+                    Request::CloseIf { .. }
+                        | Request::Close { .. }
                         | Request::Watch { .. }
                         | Request::Unwatch { .. }
                         | Request::WatchFrom { .. }

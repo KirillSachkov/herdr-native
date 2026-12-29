@@ -78,6 +78,7 @@ fn dragged_threads_and_sections_keep_the_original_field_and_selection(cx: &mut T
         r,
         Request::Watch { .. }
             | Request::WatchFrom { .. }
+            | Request::CloseIf { .. }
             | Request::Close { .. }
             | Request::Pin { .. }
             | Request::Send { .. }

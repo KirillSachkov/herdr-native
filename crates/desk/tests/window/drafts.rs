@@ -221,7 +221,12 @@ fn closing_a_copy_without_a_first_message_discards_the_local_field_on_success(
     assert_eq!(scene.desk(|d| d.draft().text), "начал");
     scene.keys("cmd-w");
     let to = scene.last.get();
-    assert!(scene.asked().contains(&Request::Close { chat: "a".into() }));
+    assert!(
+        scene
+            .asked()
+            .iter()
+            .any(|r| matches!(r, Request::CloseIf { chat,mode: CloseMode::Close,..} if chat=="a"))
+    );
     scene.rows(vec![], &["a"]);
     assert!(scene.desk(|d| d.page == Page::New));
     assert!(!scene.sees("park-draft"));
@@ -407,12 +412,7 @@ fn an_unstarted_copy_with_a_parked_draft_is_kept_on_switch(cx: &mut TestAppConte
     scene.press("park-draft");
     scene.go(Page::Chat("b".into()));
     assert!(scene.desk(|d| d.row("a").is_some()));
-    assert!(
-        !scene
-            .asked()
-            .iter()
-            .any(|r| matches!(r, Request::Close { chat } if chat == "a"))
-    );
+    assert!(!scene.asked().iter().any(|r| r.closing() == Some("a")));
     scene.go(Page::Chat("a".into()));
     scene.tell("a", Head::default());
     scene.press("park-draft");

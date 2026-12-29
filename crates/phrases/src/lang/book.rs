@@ -667,6 +667,12 @@ labels! {
     IT_TOOK_TOO_LONG_TO_OPEN: "It took too long to open the file", "Файл открывался слишком долго";
     KB: "KB", "КБ";
     KEEP_MINE: "Keep mine", "Оставить мой";
+    READING_FILE_DRAFTS: "Checking saved file drafts…", "Проверяю сохранённые правки файлов…";
+    FILE_DRAFTS_UNAVAILABLE: "Couldn’t check saved edits. Try again in Files", "Не удалось проверить сохранённые правки. Повторите проверку в панели файлов";
+    CLOSED_WINDOW_DRAFTS: "Closed window drafts", "Правки из закрытых окон";
+    COPY_WINDOW_DRAFT: "Copy edits", "Скопировать правки";
+    DISCARD_WINDOW_DRAFT: "Discard edits", "Удалить правки";
+    CONFIRM_DISCARD_WINDOW_DRAFT: "Discard this draft? The file on disk will stay as it is.", "Удалить черновик? Файл на диске не изменится.";
     CLOSED_WINDOW_DRAFT: "A closed window has a draft of this file", "В закрытом окне остался черновик этого файла";
     KEEP_PLANNING: "Keep planning", "Планировать дальше";
     KEYBOARD_SHORTCUTS: "Keyboard shortcuts", "Горячие клавиши";

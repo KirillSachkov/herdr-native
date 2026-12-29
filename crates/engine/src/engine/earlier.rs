@@ -118,8 +118,15 @@ impl Engine {
             return Ok(());
         }
         let (id, mark) = (call.id, call.mark);
+        let closing = call.request.closing().is_some();
         let error = self.asked_checked(client, call, vec![])?;
-        self.complete(client, id, mark, error);
+        // A successful close has already saved its receipt with the deletion.
+        self.complete(
+            client,
+            id,
+            mark.filter(|_| !closing || error.is_some()),
+            error,
+        );
         Ok(())
     }
 
@@ -207,7 +214,7 @@ impl Engine {
             .get(id)
             .is_some_and(|c| c.kept.earlier.as_ref() == Some(&source) && !c.reads());
         // Finish updates with the previous places before shifting them.
-        self.flush(true)?;
+        self.save()?;
         let Some(earlier) = result.ok().filter(|_| same) else {
             for (client, call) in waiting {
                 self.no_prefix(client, call);
@@ -223,7 +230,7 @@ impl Engine {
         let chat = self.chats.get_mut(id).expect("filled");
         let added = chat.prepend(*earlier);
         self.touched.insert(id.to_owned());
-        self.commit_changes()?;
+        self.commit_changes(None)?;
         let chat = &self.chats[id];
         self.clients.tell_all(
             &chat.watchers,

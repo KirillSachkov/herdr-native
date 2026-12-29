@@ -238,6 +238,7 @@ impl Scene {
                             | Request::Recover { .. }
                             | Request::Close { .. }
                             | Request::StopAndClose { .. }
+                            | Request::CloseIf { .. }
                             | Request::Stop { .. }
                             | Request::ResumeInterrupted { .. }
                             | Request::Pass { .. }
@@ -1017,7 +1018,10 @@ fn a_thread_has_a_menu_under_the_right_button(cx: &mut TestAppContext) {
     scene.press_right("row-a");
     // Up from nowhere is the last line: to close the thread.
     scene.keys("up enter");
-    assert_eq!(scene.asked(), [Request::Close { chat: "a".into() }]);
+    assert_eq!(
+        scene.asked(),
+        [row("a", 1, Status::Idle).close_request(0, None, CloseMode::Close)]
+    );
     // One at work is not offered to be closed or marked: pin, rename, a copy, the
     // thread and session IDs, task assignment, local ports, alerts, order and path.
     scene.rows(
@@ -1191,10 +1195,7 @@ fn a_working_thread_is_closed_by_the_second_press(cx: &mut TestAppContext) {
     );
     let removes = |scene: &mut Scene| {
         let all = scene.asked().into_iter();
-        let removed = all.filter_map(|r| match r {
-            Request::Close { chat } | Request::StopAndClose { chat, .. } => Some(chat),
-            _ => None,
-        });
+        let removed = all.filter_map(|r| r.closing().map(str::to_owned));
         removed.collect::<String>()
     };
     scene.press("row-a");
@@ -1343,6 +1344,27 @@ fn a_late_batch_cannot_revive_closed_rows_or_cross_a_restart(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_same_turn_in_another_opening_needs_its_own_confirmation(cx: &mut TestAppContext) {
+    let mut row = row("a", 1, Status::Working);
+    row.opening = 1;
+    let mut scene = Scene::new(cx, None, vec![row.clone()]);
+    scene.press("row-a");
+    scene.keys("cmd-w");
+    row.opening = 2;
+    scene.rows(vec![row.clone()], &[]);
+    scene.pass(260);
+    scene.keys("cmd-w");
+    assert!(!scene.asked().iter().any(|r| r.closing().is_some()));
+    scene.pass(260);
+    scene.keys("cmd-w");
+    assert!(
+        scene
+            .asked()
+            .contains(&row.close_request(0, None, CloseMode::Stop(row.turn)))
+    );
+}
+
+#[gpui::test]
 fn closing_needs_a_fresh_confirmation_when_the_turn_changes(cx: &mut TestAppContext) {
     let mut scene = Scene::new(cx, None, vec![row("a", 1, Status::Working)]);
     scene.press("row-a");
@@ -1351,22 +1373,18 @@ fn closing_needs_a_fresh_confirmation_when_the_turn_changes(cx: &mut TestAppCont
         turn: 8,
         ..row("a", 1, Status::Blocked)
     };
-    scene.rows(vec![next], &[]);
+    scene.rows(vec![next.clone()], &[]);
     scene.pass(260);
     scene.keys("cmd-w");
-    assert!(
-        !scene
-            .asked()
-            .iter()
-            .any(|r| matches!(r, Request::Close { .. } | Request::StopAndClose { .. }))
-    );
+    assert!(!scene.asked().iter().any(|r| r.closing().is_some()));
     assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
     scene.pass(260);
     scene.keys("cmd-w");
-    assert!(scene.asked().contains(&Request::StopAndClose {
-        chat: "a".into(),
-        turn: 8
-    }));
+    assert!(
+        scene
+            .asked()
+            .contains(&next.close_request(0, None, CloseMode::Stop(8)))
+    );
 }
 
 #[gpui::test]

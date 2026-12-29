@@ -28,6 +28,31 @@ pub enum Engine {
     Away(String),
 }
 
+/// Durable identity for a field or file. A thread keeps its creation time
+/// across Reopen. A new thread can reuse its name, even in the same folder.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct Thread {
+    pub chat: String,
+    pub opened: Time,
+    // Preserve the digest of profiles from before the folder was recorded.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
+}
+
+impl Thread {
+    pub fn of(row: &Row) -> Self {
+        Self {
+            chat: row.chat.clone(),
+            opened: row.first_opened(),
+            folder: row.folder.clone(),
+        }
+    }
+
+    pub fn owns(&self, row: &Row) -> bool {
+        self.chat == row.chat && self.opened == row.first_opened() && self.folder == row.folder
+    }
+}
+
 /// What is in the middle of the window.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Page {
@@ -409,12 +434,21 @@ impl Desk {
         (self.engine, self.anew) = (Engine::Here, true);
     }
 
-    pub fn rows_came(&mut self, mut rows: Vec<Row>, gone: &[String]) {
+    pub fn rows_came(&mut self, rows: Vec<Row>, gone: &[String]) {
+        self.rows_came_keeping(rows, gone, |_| false);
+    }
+
+    pub(crate) fn rows_came_keeping(
+        &mut self,
+        mut rows: Vec<Row>,
+        gone: &[String],
+        mut keep: impl FnMut(&Row) -> bool,
+    ) {
         for row in &rows {
             self.kept.check_draft_owner(row);
         }
         // One left behind by a window that ended is nobody's.
-        rows.retain(|r| !self.is_needless(r) || self.row(&r.chat).is_some());
+        rows.retain(|r| !self.is_needless(r) || self.row(&r.chat).is_some() || keep(r));
         let snapshot = std::mem::take(&mut self.anew);
         if snapshot {
             let seen: std::collections::HashSet<_> = rows.iter().map(|r| &r.chat).collect();
@@ -495,15 +529,17 @@ impl Desk {
             && !on_screen
             && !self.sides.contains_key(&row.chat)
             && !self.kept.drafts.iter().any(|d| d.0 == row.chat)
-            && !self.kept.parked.iter().any(|p| p.chat == row.chat)
+            && !self
+                .kept
+                .parked
+                .iter()
+                .any(|p| p.chat == row.chat && p.owner.as_ref().is_none_or(|o| o.owns(row)))
+            && !self.kept.recovered.contains_key(&row.chat)
+            && self.kept.window_slot(row).is_none()
     }
 
-    /// Takes out the copies nobody needs. The engine should forget them.
-    pub fn sweep(&mut self) -> Vec<String> {
-        let all = self.rows.iter().filter(|r| self.is_needless(r));
-        let all: Vec<String> = all.map(|r| r.chat.clone()).collect();
-        all.iter().for_each(|chat| self.take_out(chat));
-        all
+    pub(crate) fn unused_copies(&self) -> impl Iterator<Item = &Row> {
+        self.rows.iter().filter(|r| self.is_needless(r))
     }
 
     /// A copy of a thread, in the list before the engine tells of it.

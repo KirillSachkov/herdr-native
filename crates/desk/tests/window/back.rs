@@ -372,6 +372,7 @@ fn a_copy_ends_with_the_answer_it_was_made_under(cx: &mut TestAppContext) {
     assert!(!scene.sees("copy-u2"));
     scene.press("copy-u1");
     let copy = scene.copied(Some("u2"));
+    let creation = scene.last.get();
     let row = scene.desk(|d| d.open().cloned()).unwrap();
     assert!(row.copy && row.title == Title::Words("thread a".into()));
     // Nobody wrote a word: it is gone with a look at another thread.
@@ -379,7 +380,8 @@ fn a_copy_ends_with_the_answer_it_was_made_under(cx: &mut TestAppContext) {
     assert_eq!(
         scene.asked(),
         [
-            Request::Close { chat: copy.clone() },
+            Request::Unwatch { chat: copy.clone() },
+            row.close_request(0, Some(creation), CloseMode::Sweep),
             Request::WatchFrom {
                 chat: "a".into(),
                 start: 0
@@ -419,7 +421,7 @@ fn a_copy_ends_with_the_answer_it_was_made_under(cx: &mut TestAppContext) {
     scene.go(Page::Chat(copy.clone()));
     assert_eq!(scene.field(), "words");
     scene.keys("cmd-w");
-    assert!(scene.asked().contains(&Request::Close { chat: copy }));
+    assert!(scene.asked().iter().any(|r| matches!(r, Request::CloseIf { chat, copy:true, mode: CloseMode::Close,..} if chat == &copy)));
     scene.keys("cmd-shift-t");
     assert_eq!(scene.asked(), []);
     assert!(scene.desk(|d| d.kept.drafts.is_empty()));

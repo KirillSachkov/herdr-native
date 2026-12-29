@@ -66,7 +66,7 @@ impl Receipts {
         }
     }
 
-    fn record(&mut self, mark: Operation, result: Option<Refusal>, wall: Time) {
+    pub(super) fn record(&mut self, mark: Operation, result: Option<Refusal>, wall: Time) {
         let at = self.results.partition_point(|pair| pair.0 < mark);
         self.results.insert(at, (mark, result));
         self.changed = true;

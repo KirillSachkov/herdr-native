@@ -33,8 +33,27 @@ pub struct RemoteWatch {
 }
 
 /// Grows when an older side could not follow.
-// Answer IDs name one occurrence, never an agent's reusable RPC number.
-pub const VERSION: u32 = 56;
+// A desktop close is conditional on the opening the person saw.
+pub const VERSION: u32 = 57;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseMode {
+    Close,
+    Stop(u64),
+    Sweep,
+}
+
+/// One appearance in this engine. Never persisted with a draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opening {
+    pub generation: u64,
+    pub opening: u64,
+    /// Before the first row, only the original connection can name its
+    /// own still-pending creation. Reconnecting invalidates this proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creating: Option<u64>,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -512,6 +531,13 @@ pub enum Request {
         chat: String,
         turn: u64,
     },
+    CloseIf {
+        chat: String,
+        #[serde(flatten)]
+        expected: Opening,
+        copy: bool,
+        mode: CloseMode,
+    },
     /// Back into the list, on top. A message to a closed chat does it, too.
     Reopen {
         chat: String,
@@ -550,28 +576,38 @@ pub enum Request {
 }
 
 impl Request {
+    pub fn closing(&self) -> Option<&str> {
+        match self {
+            Self::Close { chat } | Self::StopAndClose { chat, .. } | Self::CloseIf { chat, .. } => {
+                Some(chat)
+            }
+            _ => None,
+        }
+    }
+
     /// A desktop action whose outcome must be checked instead of replayed.
     pub fn needs_receipt(&self) -> bool {
-        matches!(
-            self,
-            Self::New { .. }
-                | Self::Copy { .. }
-                | Self::Send { .. }
-                | Self::Pass { .. }
-                | Self::Rewrite { .. }
-                | Self::Answer { .. }
-                | Self::AnswerFiles { .. }
-                | Self::Schedule { .. }
-                | Self::SendEarly { .. }
-                | Self::JoinQueue { .. }
-                | Self::Unqueue { .. }
-                | Self::EditQueue { .. }
-                | Self::Reorder { .. }
-                | Self::Deliver { .. }
-                | Self::Clear { .. }
-                | Self::Rename { .. }
-                | Self::RenameIf { .. }
-        )
+        self.closing().is_some()
+            || matches!(
+                self,
+                Self::New { .. }
+                    | Self::Copy { .. }
+                    | Self::Send { .. }
+                    | Self::Pass { .. }
+                    | Self::Rewrite { .. }
+                    | Self::Answer { .. }
+                    | Self::AnswerFiles { .. }
+                    | Self::Schedule { .. }
+                    | Self::SendEarly { .. }
+                    | Self::JoinQueue { .. }
+                    | Self::Unqueue { .. }
+                    | Self::EditQueue { .. }
+                    | Self::Reorder { .. }
+                    | Self::Deliver { .. }
+                    | Self::Clear { .. }
+                    | Self::Rename { .. }
+                    | Self::RenameIf { .. }
+            )
     }
 }
 
@@ -927,6 +963,9 @@ pub struct Row {
     pub since: Time,
     /// When it came into the list: it is placed by this.
     pub opened: Time,
+    /// Unique within the generation of Rows. Zero denotes a provisional row.
+    #[serde(default)]
+    pub opening: u64,
     /// Before the first undo of a close. Older rows only have `opened`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original: Option<Time>,
@@ -965,6 +1004,24 @@ pub struct MergeSides {
 }
 
 impl Row {
+    pub fn close_request(
+        &self,
+        generation: u64,
+        creating: Option<u64>,
+        mode: CloseMode,
+    ) -> Request {
+        Request::CloseIf {
+            chat: self.chat.clone(),
+            expected: Opening {
+                generation,
+                opening: self.opening,
+                creating,
+            },
+            copy: self.copy,
+            mode,
+        }
+    }
+
     /// Drafts follow the same thread through a close and reopen. Transient
     /// actions, including notifications, still belong to one opening.
     pub fn first_opened(&self) -> Time {

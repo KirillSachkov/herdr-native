@@ -52,13 +52,11 @@ fn received(r: &mut Real) -> Vec<String> {
     chats
 }
 
-#[gpui::test]
-fn both_columns_receive_the_answer_without_moving_the_field(cx: &mut TestAppContext) {
-    let mut rig = Rig::new("both-columns", USUAL);
+fn two_columns(cx: &mut TestAppContext, rig: &Rig) -> (Real, rig::View, Entity<feed::Feed>) {
     let mut observer = rig.view();
-    observer.begin(&rig, "claude");
-    create(&mut observer, &rig, "site");
-    let mut r = open(cx, &rig);
+    observer.begin(rig, "claude");
+    create(&mut observer, rig, "site");
+    let mut r = open(cx, rig);
     r.scene.cx.simulate_resize(size(px(1350.), px(830.)));
     r.post("hold stream");
     r.till("stream in the first chat", |_, text| text == "Working");
@@ -76,13 +74,25 @@ fn both_columns_receive_the_answer_without_moving_the_field(cx: &mut TestAppCont
     observer.answered("hold stream");
     r.post("shop");
     r.done("codex", "shop");
-    assert!(has(&left, &r.scene, "Done: hold stream"));
     r.scene.write("second draft");
+    (r, observer, left)
+}
+
+#[gpui::test]
+fn both_columns_receive_the_answer_without_moving_the_field(cx: &mut TestAppContext) {
+    let rig = Rig::new("both-columns", USUAL);
+    let (mut r, _observer, left) = two_columns(cx, &rig);
+    assert!(has(&left, &r.scene, "Done: hold stream"));
     r.scene.keys("f6");
     assert_eq!(r.scene.field(), "first draft");
     r.scene.keys("f6");
     assert_eq!(r.scene.field(), "second draft");
+}
 
+#[gpui::test]
+fn a_hidden_column_receives_one_snapshot_when_it_returns(cx: &mut TestAppContext) {
+    let rig = Rig::new("hidden-column", USUAL);
+    let (mut r, mut observer, left) = two_columns(cx, &rig);
     r.scene.cx.simulate_resize(size(px(560.), px(420.)));
     r.scene.frame(230);
     assert!(!r.scene.sees("other-thread"));
@@ -96,7 +106,18 @@ fn both_columns_receive_the_answer_without_moving_the_field(cx: &mut TestAppCont
     assert_eq!(received(&mut r), [CHAT]);
     assert!(has(&left, &r.scene, "Done: hidden"));
     assert_eq!(r.scene.field(), "second draft");
+}
 
+#[gpui::test]
+fn reconnecting_restores_both_columns_without_replacing_the_active_draft(cx: &mut TestAppContext) {
+    let mut rig = Rig::new("reconnect-columns", USUAL);
+    let (mut r, _observer, left) = two_columns(cx, &rig);
+    r.scene.cx.simulate_resize(size(px(560.), px(420.)));
+    r.scene.frame(230);
+    received(&mut r);
+    r.scene.cx.simulate_resize(size(px(1350.), px(830.)));
+    r.scene.frame(230);
+    received(&mut r);
     rig.crash();
     r.till("disconnected", |m, _| {
         matches!(m.desk.engine, desk::Engine::Away(_))

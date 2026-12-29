@@ -150,8 +150,227 @@ fn what_was_asked_with_no_engine_there_is_done_once_by_the_next_one() {
     );
 }
 
+fn desktop(rig: &Rig) -> (Client, Heard) {
+    let heard = Heard::default();
+    let to = heard.clone();
+    let client = Client::window(
+        rig.home(),
+        || Ok(()),
+        move |word| {
+            to.0.lock().unwrap().push(word);
+            to.1.notify_all();
+        },
+    );
+    (client, heard)
+}
+
 #[test]
-fn a_chat_made_twice_and_closed_twice_is_no_refusal() {
+fn another_clients_close_is_not_a_receipt_for_the_window() {
+    let rig = Rig::new("other-close", USUAL);
+    let mut peer = rig.view();
+    peer.begin(&rig, "claude");
+    peer.send("1", "shop", true);
+    peer.answered("shop");
+    assert_eq!(peer.copy("cart", None), None);
+    let (client, heard) = desktop(&rig);
+    let close = hears(&heard, "unstarted copy", |word| match word {
+        Word::News(News::Rows { rows, revision, .. }) => rows
+            .iter()
+            .find(|r| r.chat == "cart" && r.copy)
+            .map(|r| r.close_request(revision[0], None, CloseMode::Close)),
+        _ => None,
+    });
+    assert_eq!(peer.ask(close.clone()), None);
+    assert_eq!(reply(&heard, client.ask(close)), Some(Refusal::NoChat));
+}
+
+#[test]
+fn a_refused_close_keeps_the_visible_feed_live_across_connections() {
+    let mut rig = Rig::new("close-watch", USUAL);
+    let mut peer = rig.view();
+    peer.begin(&rig, "claude");
+    let (client, heard) = desktop(&rig);
+    let watch = client.ask(Request::Watch { chat: CHAT.into() });
+    let snapshot = || {
+        hears(&heard, "same watch", |word| match word {
+            Word::News(News::Chat { chat, head, .. })
+                if chat == CHAT && head.watch == Some(watch) =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+    };
+    snapshot();
+    let before = peer.now();
+    let close = before
+        .row()
+        .close_request(before.revision[0], None, CloseMode::Close);
+    peer.send("1", "hold stream", true);
+    peer.till("busy", |s| s.texts() == ["Working"]);
+    assert_eq!(
+        reply(&heard, client.ask(close)),
+        Some(Refusal::StillWorking)
+    );
+    let check = |peer: &mut View, prompt: &str| {
+        peer.answered(prompt);
+        assert_eq!(
+            reply(&heard, client.ask(Request::Seen { chat: CHAT.into() })),
+            None
+        );
+        let words = heard.0.lock().unwrap();
+        assert!(words.iter().any(|w| matches!(w, Word::News(News::Update { chat, update })
+            if chat == CHAT && update.items.iter().any(|(_, item)| matches!(&item.body, Body::Text { text } if *text == format!("Done: {prompt}"))))),
+            "missing update for {prompt}");
+    };
+    std::fs::write(rig.root.join("agent/retry-go"), "go").unwrap();
+    check(&mut peer, "hold stream");
+    peer.send("2", "shop", true);
+    check(&mut peer, "shop");
+    heard.0.lock().unwrap().clear();
+    rig.crash();
+    rig.again();
+    snapshot();
+    let mut peer = rig.view();
+    peer.watch();
+    peer.send("3", "mango", true);
+    check(&mut peer, "mango");
+}
+
+#[test]
+fn the_optimistic_copy_can_only_be_reclaimed_by_its_own_creation_ticket() {
+    let rig = Rig::new("creating-copy", USUAL);
+    let mut peer = rig.view();
+    peer.begin(&rig, "claude");
+    peer.send("1", "shop", true);
+    peer.answered("shop");
+    let (client, heard) = desktop(&rig);
+    let generation = hears(&heard, "initial list", |word| match word {
+        Word::News(News::Rows { revision, .. }) => Some(revision[0]),
+        _ => None,
+    });
+    let row = Row {
+        chat: "cart".into(),
+        copy: true,
+        ..Row::default()
+    };
+    let ticket = client.ask(Request::Copy {
+        chat: row.chat.clone(),
+        of: CHAT.into(),
+        before: None,
+    });
+    assert_eq!(reply(&heard, ticket), None);
+    let sweep = |ticket| row.close_request(generation, Some(ticket), CloseMode::Sweep);
+    assert_eq!(peer.ask(sweep(ticket)), Some(Refusal::InUse));
+    assert_eq!(
+        reply(&heard, client.ask(sweep(ticket + 1))),
+        Some(Refusal::InUse)
+    );
+    assert_eq!(reply(&heard, client.ask(sweep(ticket))), None);
+    assert_eq!(
+        peer.ask(Request::Close { chat: row.chat }),
+        Some(Refusal::NoChat)
+    );
+}
+
+#[test]
+fn a_delayed_close_cannot_delete_a_different_copy_with_the_same_id() {
+    let rig = Rig::new("new-copy", USUAL);
+    let mut peer = rig.view();
+    peer.begin(&rig, "claude");
+    peer.send("1", "shop", true);
+    peer.answered("shop");
+    assert_eq!(peer.copy("cart", None), None);
+    let (client, heard) = desktop(&rig);
+    let close = hears(&heard, "unstarted copy", |word| match word {
+        Word::News(News::Rows { rows, revision, .. }) => rows
+            .iter()
+            .find(|r| r.chat == "cart" && r.copy)
+            .map(|r| r.close_request(revision[0], None, CloseMode::Close)),
+        _ => None,
+    });
+    assert_eq!(
+        peer.ask(Request::Close {
+            chat: "cart".into()
+        }),
+        None
+    );
+    assert_eq!(peer.copy("cart", None), None);
+    assert_eq!(reply(&heard, client.ask(close)), Some(Refusal::InUse));
+    peer.turn_to("cart");
+    assert!(peer.now().row().copy);
+}
+
+#[test]
+fn a_confirmed_stop_cannot_follow_a_chat_through_undo() {
+    let rig = Rig::new("undo-close", USUAL);
+    let mut peer = rig.view();
+    peer.begin(&rig, "claude");
+    peer.send("1", "shop", true);
+    let before = peer.answered("shop");
+    let stop =
+        before
+            .row()
+            .close_request(before.revision[0], None, CloseMode::Stop(before.row().turn));
+    assert_eq!(peer.ask(Request::Close { chat: CHAT.into() }), None);
+    assert_eq!(peer.ask(Request::Reopen { chat: CHAT.into() }), None);
+    assert_eq!(peer.ask(stop), Some(Refusal::InUse));
+    peer.watch();
+    assert_eq!(peer.now().texts(), ["Done: shop"]);
+}
+
+#[test]
+fn automatic_cleanup_leaves_a_copy_watched_by_another_window() {
+    let rig = Rig::new("watch-copy", USUAL);
+    let mut peer = rig.view();
+    peer.begin(&rig, "claude");
+    peer.send("1", "shop", true);
+    peer.answered("shop");
+    assert_eq!(peer.copy("cart", None), None);
+    peer.turn_to("cart");
+    let mut main = rig.view();
+    let before = peer.now();
+    let sweep = before
+        .row()
+        .close_request(before.revision[0], None, CloseMode::Sweep);
+    assert_eq!(main.ask(sweep.clone()), Some(Refusal::InUse));
+    assert_eq!(
+        peer.ask(Request::Unwatch {
+            chat: "cart".into()
+        }),
+        None
+    );
+    assert_eq!(main.ask(sweep), None);
+    assert_eq!(
+        main.ask(Request::Reopen {
+            chat: "cart".into()
+        }),
+        Some(Refusal::NoChat)
+    );
+}
+
+#[test]
+fn automatic_cleanup_cannot_close_a_copy_after_its_first_message() {
+    let rig = Rig::new("sent-copy", USUAL);
+    let mut peer = rig.view();
+    peer.begin(&rig, "claude");
+    peer.send("1", "shop", true);
+    peer.answered("shop");
+    assert_eq!(peer.copy("cart", None), None);
+    peer.turn_to("cart");
+    let before = peer.now();
+    let sweep = before
+        .row()
+        .close_request(before.revision[0], None, CloseMode::Sweep);
+    peer.send("2", "site", true);
+    peer.answered("site");
+    assert_eq!(peer.ask(sweep), Some(Refusal::InUse));
+    peer.watch();
+    assert_eq!(peer.now().texts(), ["Done: shop", "Done: site"]);
+}
+
+#[test]
+fn a_repeated_creation_is_harmless_but_closing_twice_is_not_confirmation() {
     let rig = Rig::new("client-twice", USUAL);
     let (client, heard) = client(&rig, true);
     let new = || Request::New {
@@ -161,9 +380,10 @@ fn a_chat_made_twice_and_closed_twice_is_no_refusal() {
         settings: Settings::default(),
     };
     let close = || Request::Close { chat: CHAT.into() };
-    for request in [new(), new(), close(), close()] {
+    for request in [new(), new(), close()] {
         assert_eq!(reply(&heard, client.ask(request)), None);
     }
+    assert_eq!(reply(&heard, client.ask(close())), Some(Refusal::NoChat));
     let gone = client.ask(send("u1", "hello"));
     assert_eq!(reply(&heard, gone), Some(Refusal::NoChat));
 }
@@ -178,7 +398,7 @@ fn an_engine_that_cannot_start_is_told_of_once_and_looked_for_on() {
         _ => None,
     });
     assert_eq!(why, "no engine here");
-    let asked = client.ask(Request::Close { chat: "x".into() });
+    let asked = client.ask(Request::Viewing { chat: None });
     rig.again();
     assert_eq!(reply(&heard, asked), None);
     let words = heard.0.lock().unwrap();
@@ -212,7 +432,7 @@ fn a_silent_start_names_the_log_and_recovers() {
     );
     rig.again();
     assert_eq!(
-        reply(&heard, client.ask(Request::Close { chat: "x".into() })),
+        reply(&heard, client.ask(Request::Viewing { chat: None })),
         None
     );
     assert!(heard.0.lock().unwrap().contains(&Word::Here));
@@ -236,7 +456,7 @@ fn a_socket_is_not_an_answer() {
     drop(listener);
     rig.again();
     assert_eq!(
-        reply(&heard, client.ask(Request::Close { chat: "x".into() })),
+        reply(&heard, client.ask(Request::Viewing { chat: None })),
         None
     );
     assert!(heard.0.lock().unwrap().contains(&Word::Here));

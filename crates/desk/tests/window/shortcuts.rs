@@ -220,19 +220,14 @@ fn a_chat_ignores_split_and_close_pane_first_takes_a_dialog(cx: &mut TestAppCont
     scene.keys(close);
     assert_eq!(over(&scene), None);
     scene.keys(close);
-    assert!(
-        scene
-            .asked()
-            .iter()
-            .all(|r| !matches!(r, Request::Close { .. }))
-    );
+    assert!(scene.asked().iter().all(|r| r.closing().is_none()));
     scene.pass(250);
     scene.keys(close);
     assert!(
         scene
             .asked()
             .iter()
-            .any(|r| matches!(r,Request::Close{chat} if chat=="a"))
+            .any(|r| matches!(r, Request::CloseIf { chat,mode: CloseMode::Close,..} if chat=="a"))
     );
 }
 
@@ -265,12 +260,7 @@ fn assigning_an_existing_shortcut_requires_a_click_and_never_runs_its_previous_c
     scene.keys("f9");
     assert!(scene.sees("shortcut-save"));
     scene.control("Reassign");
-    assert!(
-        scene
-            .asked()
-            .iter()
-            .all(|r| !matches!(r, Request::Close { .. }))
-    );
+    assert!(scene.asked().iter().all(|r| r.closing().is_none()));
     assert_eq!(fs::read_to_string(&file).unwrap(), original);
     scene.press("shortcut-save");
     scene.frame(1200);

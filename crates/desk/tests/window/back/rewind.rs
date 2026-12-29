@@ -76,6 +76,7 @@ fn no_write(s: &mut Scene) {
                     action: Action::RewindApply { .. },
                     ..
                 } | Request::Copy { .. }
+                    | Request::CloseIf { .. }
                     | Request::Close { .. }
                     | Request::Send { .. }
             ),

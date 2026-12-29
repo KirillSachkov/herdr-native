@@ -287,7 +287,8 @@ impl Keeper {
 
     fn remember(&mut self, call: Call, start: Instant) -> Vec<u8> {
         let mut changes = Vec::new();
-        match &call.request {
+        let mut pending = Pending::new(call, start);
+        match &pending.call.request {
             Request::Viewing { chat } if self.pause_on_viewing => {
                 for (id, follow) in &mut self.watched {
                     let pause = chat.as_ref() != Some(id);
@@ -308,22 +309,20 @@ impl Keeper {
             // What is watched is asked for anew on every connection.
             Request::Watch { chat } => {
                 let follow = self.watched.entry(chat.clone()).or_default();
-                follow.ticket = call.id;
+                follow.ticket = pending.call.id;
                 follow.paused = false;
             }
             Request::WatchFrom { chat, start } => {
                 self.watched.insert(
                     chat.clone(),
                     Follow {
-                        ticket: call.id,
+                        ticket: pending.call.id,
                         start: Some(*start),
                         paused: false,
                     },
                 );
             }
-            Request::Unwatch { chat }
-            | Request::Close { chat }
-            | Request::StopAndClose { chat, .. } => {
+            Request::Unwatch { chat } => {
                 self.watched.remove(chat);
                 if self.created.as_ref() == Some(chat) {
                     self.created = None;
@@ -331,7 +330,13 @@ impl Keeper {
             }
             _ => {}
         }
-        self.asked.push_back(Pending::new(call, start));
+        if let Some(chat) = pending.call.request.closing() {
+            if self.created.as_deref() == Some(chat) {
+                self.created = None;
+            }
+            pending.closing_watch = self.watched.get(chat).map(|w| (chat.to_owned(), w.ticket));
+        }
+        self.asked.push_back(pending);
         changes
     }
 
@@ -404,6 +409,7 @@ impl Keeper {
         let Some(pending) = place.and_then(|n| self.asked.remove(n)) else {
             return true;
         };
+        let reconnected = pending.reconnected(self.number);
         let call = pending.call;
         let error = match (&call.request, error) {
             // Only our own immediately preceding creation makes a repeated
@@ -413,7 +419,6 @@ impl Keeper {
             {
                 None
             }
-            (Request::Close { .. } | Request::StopAndClose { .. }, Some(Refusal::NoChat)) => None,
             (Request::Receipt { .. }, Some(Refusal::Unknown | Refusal::Version))
                 if to != call.id =>
             {
@@ -425,6 +430,22 @@ impl Keeper {
             self.created = pending.creating;
         }
         (self.heard)(Word::News(News::Reply { to: call.id, error }));
+        if error.is_none()
+            && let Some((chat, ticket)) = pending.closing_watch
+            && self.watched.get(&chat).is_some_and(|w| w.ticket == ticket)
+        {
+            let follow = self.watched.remove(&chat).expect("same ticket");
+            // A reconnect may already have resumed this ticket on the
+            // new socket before its receipt arrived on that socket.
+            if reconnected && !follow.paused {
+                return stream
+                    .write_all(&line(&Call {
+                        id: OWN,
+                        request: Request::Unwatch { chat },
+                    }))
+                    .is_ok();
+            }
+        }
         true
     }
 
@@ -567,6 +588,9 @@ fn can_wait(call: &Call, heard: &dyn Fn(Word)) -> bool {
     if !matches!(
         call.request,
         Request::Kit { .. }
+            | Request::Close { .. }
+            | Request::StopAndClose { .. }
+            | Request::CloseIf { .. }
             | Request::ResumeInterrupted { .. }
             | Request::JoinQueue { .. }
             | Request::SendEarly { .. }

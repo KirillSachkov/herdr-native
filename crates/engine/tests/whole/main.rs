@@ -2427,11 +2427,9 @@ fn a_silent_codex_steer_expires_during_a_live_answer_across_restart() {
     );
 }
 
-#[test]
-fn pinning_an_empty_thread_does_not_make_it_reopenable() {
-    let rig = Rig::new("empty-thread", USUAL);
+fn closed_pinned_thread(rig: &Rig) -> (View, Time) {
     let mut view = rig.view();
-    view.begin(&rig, "codex");
+    view.begin(rig, "codex");
     assert_eq!(
         view.ask(Request::Pin {
             chat: CHAT.into(),
@@ -2443,10 +2441,23 @@ fn pinning_an_empty_thread_does_not_make_it_reopenable() {
     assert!(pinned.row().temporary);
     let opened = pinned.row().opened;
     assert_eq!(view.ask(Request::Close { chat: CHAT.into() }), None);
+    (view, opened)
+}
+
+#[test]
+fn pinning_an_empty_thread_does_not_make_it_reopenable() {
+    let rig = Rig::new("empty-thread", USUAL);
+    let (mut view, _) = closed_pinned_thread(&rig);
     assert_eq!(
         view.ask(Request::Reopen { chat: CHAT.into() }),
         Some(Refusal::NoChat)
     );
+}
+
+#[test]
+fn reusing_a_pinned_threads_name_and_date_gives_the_terminal_a_distinct_origin() {
+    let rig = Rig::new("terminal-origin", USUAL);
+    let (mut view, opened) = closed_pinned_thread(&rig);
     assert_eq!(
         view.ask(Request::Open {
             chat: CHAT.into(),

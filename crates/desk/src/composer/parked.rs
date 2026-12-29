@@ -18,7 +18,7 @@ pub(crate) struct Parked {
     folder: String,
     agent: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    first: bool,
+    pub(crate) first: bool,
     pub(crate) draft: Draft,
     pub(crate) chips: Vec<Chip>,
     selection: Range<usize>,
@@ -86,6 +86,45 @@ impl crate::desk::Desk {
 }
 
 impl crate::desk::Kept {
+    pub(crate) fn has_first_submissions(&self) -> bool {
+        !self.first_drafts.is_empty()
+            || !self.first_for.is_empty()
+            || self
+                .parked
+                .iter()
+                .any(|p| p.first && p.owner.is_none() && !p.chat.is_empty())
+    }
+
+    /// Older profiles did not tie returned first messages to a creation.
+    /// Without that evidence they can only be offered explicitly in New.
+    pub(crate) fn identify_first(&mut self, chat: &str, owner: Option<DraftOwner>) -> bool {
+        let mut changed = false;
+        if let Some(to) = self.first_for.get(chat)
+            && !self.draft_owners.contains_key(chat)
+        {
+            if let Some(owner) = &owner {
+                self.draft_owners
+                    .insert(chat.into(), owner.clone().for_agent(&to.agent));
+            } else {
+                self.park_draft(chat.into(), to.clone());
+            }
+            changed = true;
+        }
+        for parked in self
+            .parked
+            .iter_mut()
+            .filter(|p| p.first && p.chat == chat && p.owner.is_none())
+        {
+            if let Some(owner) = &owner {
+                parked.owner = Some(owner.clone().for_agent(&parked.agent));
+            } else {
+                parked.chat.clear();
+            }
+            changed = true;
+        }
+        changed
+    }
+
     /// An empty chat can disappear on restart even after every receipt
     /// arrived. The words are already in the field or parked, so only
     /// their destination needs the ordinary missing-creation handling.
@@ -109,6 +148,9 @@ impl crate::desk::Kept {
     }
 
     pub(crate) fn close_first_returns(&mut self, chat: &str) {
+        if let Some(group) = self.first_drafts.get_mut(chat) {
+            group.closed();
+        }
         self.first_for.remove(chat);
         for saved in self.parked.iter_mut().filter(|p| p.chat == chat) {
             saved.first = false;

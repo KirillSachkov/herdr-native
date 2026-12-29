@@ -11,7 +11,8 @@ use crate::composer::{
     chips::Chip,
     parked::{Parked, Recipient},
 };
-use crate::desk::{DRAFTS, Desk, Draft, Kept};
+use crate::desk::{DRAFTS, Desk, Draft, Kept, Thread};
+use crate::model::first::FirstDrafts;
 use crate::notes::Notes;
 use crate::words::called;
 use client::{Client, Home, Word};
@@ -35,6 +36,10 @@ pub(crate) struct WindowDraft {
     draft: Draft,
     #[serde(skip_serializing_if = "Option::is_none")]
     answer_for: Option<Recipient>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_for: Option<Recipient>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_drafts: Option<FirstDrafts>,
     chips: Vec<Chip>,
     parked: Vec<Parked>,
     next: Option<NextAgent>,
@@ -71,27 +76,25 @@ impl WindowDraft {
                 .filter(|n| n.waits() || notes.begun.iter().any(|b| b.id == n.id))
                 .cloned(),
         );
-        if draft.is_empty()
-            && parked.is_empty()
-            && recovered.is_none()
-            && unconfirmed.is_empty()
-            && notes.all.is_empty()
-            && notes.begun.is_empty()
-        {
-            return None;
-        }
-        Some(Self {
-            owner: Some(DraftOwner::new(row, kept.next.get(chat))),
+        let saved = Self {
+            owner: Some(DraftOwner::field(row, kept)),
             unidentified: false,
             draft,
             answer_for: kept.answer_for.get(chat).cloned(),
+            first_for: kept.first_for.get(chat).cloned(),
+            first_drafts: kept
+                .first_drafts
+                .get(chat)
+                .filter(|g| !g.is_empty())
+                .map(FirstDrafts::snapshot),
             parked,
             chips: kept.chips.get(chat).cloned().unwrap_or_default(),
             next: kept.next.get(chat).cloned(),
             recovered,
             notes,
             unconfirmed,
-        })
+        };
+        (!saved.empty()).then_some(saved)
     }
 
     fn initial(saved: &Kept, row: &Row, slot: Option<&Self>) -> Kept {
@@ -122,6 +125,12 @@ impl WindowDraft {
                 if let Some(to) = &slot.answer_for {
                     kept.answer_for.insert(row.chat.clone(), to.clone());
                 }
+                if let Some(to) = &slot.first_for {
+                    kept.first_for.insert(row.chat.clone(), to.clone());
+                }
+            }
+            if let Some(group) = &slot.first_drafts {
+                kept.first_drafts.insert(row.chat.clone(), group.clone());
             }
             if !slot.chips.is_empty() {
                 kept.chips.insert(row.chat.clone(), slot.chips.clone());
@@ -144,10 +153,23 @@ struct Link {
     words: async_channel::Receiver<Word>,
 }
 
+/// A window ends on close even if the same thread is reopened later.
+#[derive(Clone)]
+struct Appearance {
+    thread: Thread,
+    opened: talk::Time,
+}
+
+impl Appearance {
+    fn owns(&self, row: &Row) -> bool {
+        self.opened == row.opened && self.thread.owns(row)
+    }
+}
+
 struct Child {
     handle: WindowHandle<Shell>,
     model: EntityId,
-    opened: talk::Time,
+    appearance: Appearance,
     slot: String,
     front: bool,
     _closed: Subscription,
@@ -160,9 +182,7 @@ struct Child {
 struct Owner {
     model: WeakEntity<Model>,
     main: WindowHandle<Shell>,
-    chat: String,
-    opened: talk::Time,
-    folder: String,
+    appearance: Appearance,
     slot: String,
     // The old connection is gone. Offer these as drafts, one by one,
     // through the existing recipient-aware recovery controls.
@@ -172,10 +192,11 @@ struct Owner {
 
 impl Owner {
     fn offer(&mut self, kept: &mut Kept) {
-        if !kept.recovered.contains_key(&self.chat)
+        if !kept.recovered.contains_key(&self.appearance.thread.chat)
             && let Some(entry) = self.remaining.pop_front()
         {
-            kept.recovered.insert(self.chat.clone(), entry);
+            kept.recovered
+                .insert(self.appearance.thread.chat.clone(), entry);
         }
     }
 }
@@ -225,15 +246,15 @@ impl Windows {
         owner
             .model
             .update(cx, |main, cx| {
-                if main
-                    .windows
-                    .children
-                    .get(&row.chat)
-                    .is_none_or(|c| c.model != id)
+                if !owner.appearance.owns(&row)
                     || main
-                        .desk
-                        .row(&row.chat)
-                        .is_none_or(|r| r.opened != row.opened || r.folder != row.folder || !r.copy)
+                        .windows
+                        .children
+                        .get(&row.chat)
+                        .is_none_or(|c| c.model != id)
+                    || main.desk.row(&row.chat).is_none_or(|r| {
+                        !owner.appearance.owns(r) || r.opening != row.opening || !r.copy
+                    })
                     || main.wait_for_engine(cx)
                 {
                     return false;
@@ -244,10 +265,16 @@ impl Windows {
             .unwrap_or(false)
     }
 
+    pub(crate) fn showing(&self, row: &Row) -> bool {
+        self.children
+            .get(&row.chat)
+            .is_some_and(|c| c.appearance.owns(row))
+    }
+
     pub(crate) fn visible(&self, chat: &str, opened: talk::Time) -> bool {
         self.children
             .get(chat)
-            .is_some_and(|child| child.front && child.opened == opened)
+            .is_some_and(|child| child.front && child.appearance.opened == opened)
     }
 
     /// Only the main model delivers notifications. Retire a notice there
@@ -256,7 +283,7 @@ impl Windows {
         let Some(owner) = &self.owner else { return };
         let id = cx.entity_id();
         let _ = owner.model.update(cx, |main, cx| {
-            if let Some(child) = main.windows.children.get_mut(&owner.chat)
+            if let Some(child) = main.windows.children.get_mut(&owner.appearance.thread.chat)
                 && child.model == id
                 && child.front != front
             {
@@ -267,7 +294,11 @@ impl Windows {
     }
 
     pub(crate) fn pending(&mut self, id: u64, chat: &str, draft: &Draft, desk: &Desk) {
-        let Some(owner) = self.owner.as_mut().filter(|o| o.chat == chat) else {
+        let Some(owner) = self
+            .owner
+            .as_mut()
+            .filter(|o| o.appearance.thread.chat == chat)
+        else {
             return;
         };
         if draft.is_empty() {
@@ -339,7 +370,7 @@ impl Windows {
         let Some(owner) = &self.owner else {
             return false;
         };
-        if page.chat() == Some(&owner.chat) {
+        if page.chat() == Some(&owner.appearance.thread.chat) {
             return false;
         }
         let page = page.clone();
@@ -376,14 +407,14 @@ impl Model {
         // this incidental empty field over the last saved message.
         if self
             .desk
-            .row(&owner.chat)
-            .is_none_or(|r| r.opened != owner.opened || r.folder != owner.folder)
+            .row(&owner.appearance.thread.chat)
+            .is_none_or(|r| !owner.appearance.owns(r))
         {
             return;
         }
         owner.offer(&mut self.desk.kept);
         let id = cx.entity_id();
-        let chat = &owner.chat;
+        let chat = &owner.appearance.thread.chat;
         let pending = owner
             .remaining
             .iter()
@@ -404,6 +435,12 @@ impl Model {
             }
             let drafts = &mut main.desk.kept.window_drafts;
             if drafts.get(key) == slot.as_ref() {
+                // Structural equality only means there is no profile to
+                // write. A field with identical text can have a new owner
+                // version that an earlier close must not consume.
+                if let (Some(saved), Some(slot)) = (drafts.get_mut(key), slot) {
+                    saved.owner = slot.owner;
+                }
                 return;
             }
             if let Some(slot) = slot {
@@ -422,7 +459,7 @@ impl Model {
         cx: &mut Context<Self>,
     ) {
         if let Some(owner) = &self.windows.owner {
-            if owner.chat == chat {
+            if owner.appearance.thread.chat == chat {
                 let main = owner.main;
                 window.remove_window();
                 cx.defer(move |cx| {
@@ -472,13 +509,21 @@ fn open(
         let _ = handle.update(cx, |_, w, _| w.activate_window());
         return Ok(());
     }
+    let unavailable = source.file_edits.borrow().unavailable();
+    if let Some(reason) = unavailable {
+        model.update(cx, |m, cx| m.say(reason, cx));
+        return Ok(());
+    }
     let slot = source.windows.reserve(&source.desk.kept, row);
     if !source.windows.room(&source.desk.kept, &slot) {
         model.update(cx, |m, cx| m.say(tr::WINDOW_DRAFT_LIMIT.get().into(), cx));
         return Ok(());
     }
     let title = called(&row.title);
-    let opened = row.opened;
+    let appearance = Appearance {
+        thread: Thread::of(row),
+        opened: row.opened,
+    };
     let edits = source.file_edits.borrow_mut().separate(row);
     let profile = source.desk.profile.clone();
     let saved = source.desk.kept.window_drafts.get(&slot);
@@ -488,9 +533,7 @@ fn open(
     let mut owner = Owner {
         model: model.downgrade(),
         main,
-        chat: chat.clone(),
-        opened,
-        folder: row.folder.clone(),
+        appearance: appearance.clone(),
         slot: slot.clone(),
         remaining,
         pending: BTreeMap::new(),
@@ -561,7 +604,7 @@ fn open(
             Child {
                 handle,
                 model: child_id,
-                opened,
+                appearance,
                 slot,
                 front,
                 _closed: closed,

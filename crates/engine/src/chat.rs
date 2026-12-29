@@ -21,6 +21,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use talk::wire::{Refusal, Row};
 use talk::*;
@@ -336,8 +337,15 @@ enum Ending {
     Deaf,
 }
 
+fn next_opening() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub struct Chat {
     pub kept: Kept,
+    pub opening: u64,
+    pub created_by: Option<(u64, u64)>,
     /// An acknowledged New may be followed by its first Send on reconnect.
     /// Keep its address without restoring an empty row in the list.
     pub restored_empty: bool,
@@ -750,6 +758,8 @@ impl Chat {
         let look = !kept.bookmark && kept.talk.title.is_none() && kept.talk.session.is_some();
         let place = place::locate(&kept.folder);
         Some(Self {
+            opening: next_opening(),
+            created_by: None,
             restored_empty: !kept.found
                 && kept.start.is_none()
                 && kept.redo.is_none()
@@ -924,6 +934,7 @@ impl Chat {
             turn: self.list_turn(),
             since: talk.head().since,
             opened: self.kept.created,
+            opening: self.opening,
             original: self.kept.original,
             pinned: self.kept.pinned,
             updated: self.kept.updated,
@@ -2566,6 +2577,8 @@ impl Chat {
     /// A terminal supplies its own position in the list. That time need
     /// not be unique, even for the same name and folder.
     pub fn shown_at(&mut self, at: Time) {
+        self.opening = next_opening();
+        self.created_by = None;
         self.kept.original.get_or_insert(self.kept.created);
         (self.kept.created, self.unsaved) = (at, true);
     }

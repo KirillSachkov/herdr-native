@@ -75,6 +75,7 @@ fn local(scene: &mut Scene) {
                     | Request::Reopen { .. }
                     | Request::Look { .. }
                     | Request::Unwatch { .. }
+                    | Request::CloseIf { .. }
                     | Request::Close { .. }
             ),
             "{request:?}"

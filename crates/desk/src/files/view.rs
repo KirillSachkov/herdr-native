@@ -2,7 +2,7 @@
 //! it or in its place.
 
 use super::doc::{Doc, Kind};
-use super::edits::Edits;
+use super::edits::{Edits, Offer};
 use super::paper::{Paper, Told};
 use super::tree::{Leaf, Tree, Trees, parent};
 use super::{Ask, NAMES, ROW};
@@ -116,12 +116,22 @@ fn folder_error(error: &std::io::Error) -> String {
 struct Editors(Vec<gpui::WeakEntity<FilesView>>);
 impl gpui::Global for Editors {}
 
+/// Only the last requested link is relevant when saved edits arrive.
+struct DelayedOpen {
+    ask: Ask,
+    via: Option<Entity<Paper>>,
+    root: String,
+    epoch: u64,
+}
+
 pub struct FilesView {
     model: Entity<Model>,
     remote: crate::remote::Slot,
     previews: super::live::Previews,
     focus: FocusHandle,
     edits: Rc<RefCell<Edits>>,
+    delayed: Option<DelayedOpen>,
+    show_drafts: bool,
     _close: gpui::Subscription,
     /// Those looked at last are at the end.
     trees: Trees,
@@ -166,6 +176,11 @@ impl FilesView {
         for view in editors.0.iter().filter_map(|view| view.upgrade()) {
             let view = view.read(cx);
             let edits = view.edits.borrow();
+            if !files.is_empty()
+                && let Some(reason) = edits.unavailable()
+            {
+                return Some(reason);
+            }
             for file in files {
                 let full = root.join(&file.path);
                 let paper = view.papers.get(&full).map(|p| &p.read(cx).doc);
@@ -184,12 +199,12 @@ impl FilesView {
         None
     }
 
-    fn flush(&self, cx: &App) {
+    fn flush(&self, cx: &App) -> Task<()> {
         let disk = self.edits.borrow().disk();
         for paper in self.papers.values() {
             paper.read(cx).put_edit(cx);
         }
-        disk.write();
+        cx.background_spawn(async move { disk.write() })
     }
 
     pub(crate) fn hide(&self, window: &Window, cx: &mut App) {
@@ -204,6 +219,7 @@ impl FilesView {
         let search = crate::words::search_field(&model, tr::FIND_FILE_OR_TEXT, window, cx);
         cx.subscribe(&search, |view: &mut Self, _, event, cx| {
             if let InputEvent::Change = event {
+                view.show_drafts = false;
                 view.at = 0;
                 view.list.scroll_to_item(0, gpui::ScrollStrategy::Top);
                 view.look_for(cx);
@@ -225,7 +241,7 @@ impl FilesView {
                 };
                 view.come(ask, via, window, cx)
             }
-            Happened::Ahead(root) if !view.tree(root).is_read() => {
+            Happened::Ahead(root) if view.edits.borrow().ready() && !view.tree(root).is_read() => {
                 let folders = view.tree(root).folders();
                 view.read(root.clone(), folders, cx);
             }
@@ -245,21 +261,21 @@ impl FilesView {
         let own = window.window_handle().window_id();
         let view = cx.weak_entity();
         let close = cx.on_window_closed(move |cx, id| {
-            if id == own {
-                let _ = view.read_with(cx, Self::flush);
+            if id == own
+                && let Ok(write) = view.read_with(cx, Self::flush)
+            {
+                write.detach();
             }
         });
-        cx.on_app_quit(|view, cx| {
-            view.flush(cx);
-            async {}
-        })
-        .detach();
+        cx.on_app_quit(|view, cx| view.flush(cx)).detach();
         Self {
             model,
             remote: Default::default(),
             previews: Default::default(),
             focus: cx.focus_handle(),
             edits,
+            delayed: None,
+            show_drafts: false,
             _close: close,
             trees: Trees::default(),
             stamp: 0,
@@ -326,6 +342,12 @@ impl FilesView {
             return;
         }
         let root = model.root().filter(|_| on);
+        if !self.edits.borrow().ready() {
+            return;
+        }
+        let delayed = self.delayed.take().filter(|request| {
+            request.epoch == model.draft_epoch && Some(&request.root) == root.as_ref()
+        });
         if self.seen != root {
             // Keep the last checkout only while the row itself is missing.
             // A present row with an unverified workspace must release it.
@@ -343,6 +365,7 @@ impl FilesView {
             let (was, is_on) = (self.seen.take(), root.is_some());
             (self.slow, self.is_slow) = (None, false);
             self.seen = root;
+            self.show_drafts = false;
             if on && !is_on {
                 self.grep = None;
                 self.tell_open(cx);
@@ -363,6 +386,9 @@ impl FilesView {
             self.fresh = Some(self.keep_fresh(window, cx));
         }
         self.take_found(cx);
+        if let Some(request) = delayed {
+            self.come(request.ask, request.via, window, cx);
+        }
         cx.notify();
     }
 
@@ -629,6 +655,16 @@ impl FilesView {
         cx: &mut Context<Self>,
     ) {
         // The panel may have been opened just for it.
+        if !self.edits.borrow().ready() {
+            let model = self.model.read(cx);
+            self.delayed = model.root().map(|root| DelayedOpen {
+                ask,
+                via,
+                root,
+                epoch: model.draft_epoch,
+            });
+            return;
+        }
         self.cancel_pending(cx);
         self.follow(window, cx);
         let Some(root) = self.seen.clone() else {
@@ -1226,6 +1262,119 @@ impl FilesView {
             .children(send)
     }
 
+    fn open_draft(
+        &mut self,
+        path: &str,
+        choice: &Offer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = &self.seen else { return };
+        let model = self.model.read(cx);
+        let full = Doc::new(root, path).full;
+        if !self.show_drafts
+            || !window.is_window_active()
+            || !self.visible(cx)
+            || model.root().as_ref() != Some(root)
+            || self
+                .edits
+                .borrow()
+                .offer(root, &full, Some(choice), model)
+                .as_ref()
+                != Some(choice)
+        {
+            return;
+        }
+        self.show_drafts = false;
+        self.end_search(window, cx);
+        // A missing file has no leaf. A directory replacing a file must
+        // open the draft controls rather than expand in the tree.
+        self.show(
+            Ask {
+                place: feed::places::Place::file(path.into(), None),
+                source: None,
+                from: None,
+            },
+            None,
+            false,
+            window,
+            cx,
+        );
+        if let Some(paper) = self.papers.get(&full) {
+            paper.update(cx, |p, cx| p.select_draft(choice.clone(), cx));
+        }
+    }
+
+    fn drafts(&mut self, look: Look, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let root = self.seen.as_deref()?;
+        let model = self.model.read(cx);
+        if !self.edits.borrow().has_closed(root, model) {
+            self.show_drafts = false;
+            return None;
+        }
+        let toggle = super::paper::act(
+            "closed-window-drafts",
+            tr::CLOSED_WINDOW_DRAFTS.get(),
+            self.show_drafts,
+            look,
+        )
+        .on_click(cx.listener(|view, _, _, cx| {
+            view.show_drafts = !view.show_drafts;
+            cx.notify();
+        }));
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .mx(px(8.))
+            .mb(px(6.))
+            .child(toggle);
+        if self.show_drafts {
+            let items = self.edits.borrow().choices(root, model);
+            let folder = PathBuf::from(root);
+            let height = ROW * items.len().min(5) as f32;
+            let sizes = Rc::new(vec![size(px(0.), px(ROW)); items.len()]);
+            let list = v_virtual_list(
+                cx.entity(),
+                "draft-paths",
+                sizes,
+                move |_: &mut Self, range, _, cx| {
+                    range
+                        .filter_map(|index| {
+                            let (path, offer) = items.get(index)?.clone();
+                            let title = talk::one_line(&path);
+                            let label = offer.label();
+                            let tip = offer.details(&folder.join(&path));
+                            Some(
+                                div()
+                                    .id(("closed-window-draft", index))
+                                    .debug_selector(|| format!("closed-window-draft-{index}"))
+                                    .flex()
+                                    .items_center()
+                                    .h(px(ROW))
+                                    .px(px(6.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(look.hover))
+                                    .text_size(px(SMALL))
+                                    .tooltip(feed::says(tip))
+                                    .gap(px(6.))
+                                    .child(div().flex_1().min_w_0().truncate().child(title))
+                                    .child(div().flex_none().text_color(look.dim).child(label))
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        view.open_draft(&path, &offer, window, cx)
+                                    }))
+                                    .into_any_element(),
+                            )
+                        })
+                        .collect()
+                },
+            );
+            panel = panel.child(div().h(px(height)).child(list.size_full()));
+        }
+        Some(panel)
+    }
+
     fn browser(&mut self, look: Look, cx: &mut Context<Self>) -> gpui::Div {
         let lines = self.lines(cx);
         self.at = self.at.min(self.found.choices().saturating_sub(1));
@@ -1322,6 +1471,7 @@ impl FilesView {
             .flex_col()
             .child(title)
             .child(field)
+            .children(self.drafts(look, cx))
             .child(body)
     }
 }
@@ -1366,6 +1516,29 @@ impl Render for FilesView {
                     empty(tr::REMOTE_FILES_UNAVAILABLE.get().into(), look).into_any_element()
                 });
             return view.debug_selector(|| "remote-files".into()).child(body);
+        }
+        if let Some(reason) = self.edits.borrow().unavailable() {
+            let retry = self.edits.borrow().failed().then(|| {
+                super::paper::act("retry-file-drafts", tr::TRY_AGAIN.get(), true, look).on_click(
+                    cx.listener(|view, _, _, cx| {
+                        if view.edits.borrow().failed() {
+                            view.model.update(cx, |m, cx| m.load_file_edits(cx));
+                        }
+                    }),
+                )
+            });
+            return view.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .size_full()
+                    .p(px(12.))
+                    .gap(px(8.))
+                    .child(reason)
+                    .children(retry),
+            );
         }
         if self.seen.is_none() {
             let words = tr::OPEN_THREAD_TO_SEE_ITS_FILES.get();

@@ -190,12 +190,7 @@ fn the_thread_list_covers_a_narrow_window_only_on_request(cx: &mut TestAppContex
         scene.keys("cmd-b cmd-w cmd-w");
         assert!(scene.sees("show-list"));
         assert_eq!(scene.desk(|d| d.page.clone()), Page::Chat("a".into()));
-        assert!(
-            scene
-                .asked()
-                .iter()
-                .all(|r| !matches!(r, Request::Close { .. }))
-        );
+        assert!(scene.asked().iter().all(|r| r.closing().is_none()));
         scene.keys("cmd-b");
         click(&mut scene, "hide-list");
         assert!(scene.sees("show-list"));

@@ -42,7 +42,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use talk::wire::{Hit, Language, News, Refusal, Request, Row, Turn, VERSION};
+use talk::wire::{CloseMode, Hit, Language, News, Refusal, Request, Row, Turn, VERSION};
 use talk::*;
 
 /// Conversations that stay ready when the person goes to another one.
@@ -307,7 +307,7 @@ pub struct Model {
     pub(crate) field_action: u64,
     /// Several file reads can belong to the same draft.
     pub(crate) draft_epoch: u64,
-    closing: Option<(String, u64, Instant)>,
+    closing: Option<(Box<Request>, Instant)>,
     /// Only the last requested thread may take focus. An existing row
     /// reported by the engine can also be awaited without a reopen request.
     awaited: Option<(String, Option<u64>)>,
@@ -370,6 +370,7 @@ enum Asked {
     Watch(String),
     History(String, u64),
     Unwatch,
+    Sweep,
     Rename,
     CheckedRename,
     SuggestTitle(u64),
@@ -388,6 +389,7 @@ enum Asked {
         chat: String,
         /// None while a group of provisional sends owns the words.
         draft: Option<Draft>,
+        owner: Option<Box<crate::shell::popout::DraftOwner>>,
         scheduled: bool,
     },
     QueueIntent,
@@ -497,7 +499,7 @@ impl Model {
             opening: BTreeMap::new(),
             edits: BTreeMap::new(),
             front: true,
-            file_edits: Rc::new(std::cell::RefCell::new(crate::files::Edits::new(
+            file_edits: Rc::new(std::cell::RefCell::new(crate::files::Edits::pending(
                 file.as_deref()
                     .and_then(Path::parent)
                     .map(|p| p.join("edits")),
@@ -547,10 +549,7 @@ impl Model {
             notes_stamp: 0,
             reminder: None,
         };
-        model
-            .desk
-            .kept
-            .label_window_drafts(&model.file_edits.borrow());
+        model.load_file_edits(cx);
         if model.reminders(cx) {
             model.save(cx);
         }
@@ -858,10 +857,6 @@ impl Model {
                 gone.retain(|chat| !snapshot::is_view(chat));
                 if !gone.is_empty() {
                     self.positions.remove(&gone);
-                    self.desk
-                        .kept
-                        .first_drafts
-                        .retain(|chat, _| !gone.contains(chat));
                     self.asked.retain(|_, a| match a {
                         Asked::Close {
                             row, gone: removed, ..
@@ -875,9 +870,12 @@ impl Model {
                         // text into a new conversation that reuses the ID.
                         Asked::Command(chat, _)
                         | Asked::Unqueue(chat, ..)
-                        | Asked::Send { chat, .. }
-                            if gone.contains(chat) =>
-                        {
+                        | Asked::Send {
+                            chat,
+                            draft: Some(_),
+                            owner: None,
+                            ..
+                        } if gone.contains(chat) => {
                             *a = Asked::Retired;
                             true
                         }
@@ -923,14 +921,36 @@ impl Model {
                 self.rewind_rows(&rows, &gone, cx);
                 let replaced = rows.iter().any(|row| {
                     page.chat() == Some(&row.chat)
-                        && self
+                        && (self
                             .desk
                             .kept
                             .draft_owners
                             .get(&row.chat)
                             .is_some_and(|owner| !owner.owns(row))
+                            || !self.desk.provisional(&row.chat)
+                                && self.desk.row(&row.chat).is_some_and(|old| {
+                                    old.first_opened() != row.first_opened()
+                                        || old.opened != row.opened
+                                        || old.folder != row.folder
+                                }))
                 });
-                self.desk.rows_came(rows, &gone);
+                let mut first = false;
+                if self.desk.kept.has_first_submissions() {
+                    for row in &rows {
+                        let provisional = self.desk.provisional(&row.chat);
+                        first |= self.desk.kept.observe_first(row, provisional);
+                    }
+                }
+                {
+                    let mut edits = self.file_edits.borrow_mut();
+                    let mut with_files = edits.keep_copies(!self.desk.has_list(), &rows, &gone);
+                    self.desk.rows_came_keeping(rows, &gone, |row| {
+                        self.windows.showing(row) || with_files(row)
+                    });
+                }
+                if first {
+                    self.save(cx);
+                }
                 if replaced {
                     self.new_target(cx);
                     cx.emit(Happened::Rewrite);
@@ -1173,6 +1193,11 @@ impl Model {
             News::Reply { to, error } if self.share.pending.contains_key(&to) => {
                 self.share_reply(to, error, cx);
             }
+            News::Reply { to, .. } if matches!(self.asked.get(&to), Some(Asked::Sweep)) => {
+                // A concurrent watcher or a first message can keep this
+                // copy. Any changed row comes in the normal list stream.
+                self.asked.remove(&to);
+            }
             News::Reply { to, error } if matches!(self.asked.get(&to), Some(Asked::Retired)) => {
                 self.asked.remove(&to);
                 self.field_request.take_if(|request| *request == to);
@@ -1238,6 +1263,11 @@ impl Model {
                     })
                 );
                 let words = match error {
+                    Refusal::Restarting
+                        if matches!(self.asked.get(&to), Some(Asked::Close { .. })) =>
+                    {
+                        tr::CHECK_THREADS_BEFORE_RETRY.get()
+                    }
                     Refusal::Restarting if file_answer => {
                         self.refused(to, cx);
                         self.say(tr::CHECK_THREADS_BEFORE_RETRY.get().into(), cx);
@@ -1345,7 +1375,7 @@ impl Model {
                         }) = self.asked.remove(&to)
                         {
                             self.desk.kept.closed.retain(|id| id != &row.chat);
-                            if self.desk.row(&row.chat).is_none() {
+                            if error != Refusal::NoChat && self.desk.row(&row.chat).is_none() {
                                 self.desk.rows_came(vec![*row], &[]);
                             }
                             self.save(cx);
@@ -1485,6 +1515,7 @@ impl Model {
                             Asked::Send {
                                 chat,
                                 draft: Some(draft),
+                                owner: None,
                                 scheduled: false,
                             },
                         );
@@ -1634,8 +1665,21 @@ impl Model {
             Some(Asked::Send {
                 chat,
                 draft: Some(draft),
+                owner,
                 ..
-            }) => (Some(chat), draft),
+            }) => {
+                if let Some(owner) = owner
+                    && self
+                        .desk
+                        .row(&chat)
+                        .is_none_or(|r| !owner.matches(r, self.desk.kept.next.get(&chat)))
+                {
+                    self.desk.kept.parked.push(owner.park(draft));
+                    self.save(cx);
+                    return;
+                }
+                (Some(chat), draft)
+            }
             Some(Asked::Send {
                 chat, draft: None, ..
             }) => return self.first_receipt(&chat, to, false, cx),
@@ -2644,14 +2688,7 @@ impl Model {
         if let Some(other) = self.other() {
             other.feed.update(cx, |feed, cx| feed.dismiss_prompts(cx));
         }
-        for chat in self.desk.sweep() {
-            self.positions.forget(&chat);
-            self.opening.remove(&chat);
-            self.open.retain(|o| o.chat != chat);
-            self.coming.retain(|c| *c != chat);
-            self.edits.remove(&chat);
-            self.ask(Request::Close { chat });
-        }
+        self.sweep();
         (self.menu, self.over, self.marked) = (None, None, None);
         self.follow(cx);
         self.look();
@@ -2660,6 +2697,28 @@ impl Model {
         self.save(cx);
         cx.emit(Happened::Page);
         cx.notify();
+    }
+
+    fn sweep(&mut self) {
+        if self.windows.single() || !self.desk.has_list() || !self.file_edits.borrow().ready() {
+            return;
+        }
+        let copies: Vec<_> = self
+            .desk
+            .unused_copies()
+            .filter(|row| {
+                !self.editing(&row.chat)
+                    && !self.windows.showing(row)
+                    && !self.file_edits.borrow().has_separate(row)
+            })
+            .map(|r| (r.chat.clone(), self.close_request(r, CloseMode::Sweep)))
+            .collect();
+        for (chat, request) in copies {
+            self.forget(&chat);
+            self.desk.take_out(&chat);
+            let id = (self.ask)(request);
+            self.asked.insert(id, Asked::Sweep);
+        }
     }
 
     /// Keep a measured feed when hiding it, but only subscribe to the
@@ -2973,11 +3032,24 @@ impl Model {
                         if compacts(&draft.text) && draft.files.is_empty() && notes.is_empty() {
                             Asked::Command(chat, Some(draft.text))
                         } else {
-                            self.windows.pending(id, &chat, &draft, &self.desk);
                             let draft = self.first_draft(&chat, create, id, draft);
+                            if let Some(draft) = &draft {
+                                self.windows.pending(id, &chat, draft, &self.desk);
+                            }
+                            let owner = draft
+                                .as_ref()
+                                .and_then(|_| self.desk.row(&chat))
+                                .filter(|_| !self.desk.provisional(&chat))
+                                .map(|r| {
+                                    Box::new(crate::shell::popout::DraftOwner::new(
+                                        r,
+                                        self.desk.kept.next.get(&chat),
+                                    ))
+                                });
                             Asked::Send {
                                 chat,
                                 draft,
+                                owner,
                                 scheduled,
                             }
                         };
@@ -3092,6 +3164,27 @@ impl Model {
             .any(|ask| matches!(ask, Asked::Close { row,.. } if row.chat == chat))
     }
 
+    fn close_request(&self, row: &Row, mode: CloseMode) -> Request {
+        // A copy may be left or explicitly closed while its creation is
+        // still in flight. Its id alone never identifies an opening.
+        let creating = if row.opening == 0 {
+            self.asked.iter().find_map(|(&to, request)| {
+                let chat = match request {
+                    Asked::Copy { chat, .. } => chat,
+                    Asked::New(send) => match self.asked.get(send)? {
+                        Asked::Send { chat, .. } => chat,
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                (chat == &row.chat).then_some(to)
+            })
+        } else {
+            None
+        };
+        row.close_request(self.revisions.latest[0], creating, mode)
+    }
+
     pub fn close(&mut self, chat: &str, cx: &mut Context<Self>) {
         let Some(row) = self.desk.row(chat) else {
             return;
@@ -3106,24 +3199,22 @@ impl Model {
             self.wait_for_engine(cx);
             return;
         }
-        let sure = self.closing.take();
-        let sure = sure.is_some_and(|c| c.0 == chat && c.1 == row.turn && c.2.elapsed() < SURE);
-        if !closable(row) && !sure {
-            self.closing = Some((chat.to_owned(), row.turn, Instant::now()));
+        let mode = if closable(row) {
+            CloseMode::Close
+        } else {
+            CloseMode::Stop(row.turn)
+        };
+        let request = self.close_request(row, mode);
+        let sure = self
+            .closing
+            .take()
+            .is_some_and(|(previous, when)| *previous == request && when.elapsed() < SURE);
+        if matches!(mode, CloseMode::Stop(_)) && !sure {
+            self.closing = Some((Box::new(request), Instant::now()));
             let words = tr::AGENT_IS_STILL_WORKING_ONCE_MORE.get();
             return self.say(words.into(), cx);
         }
         let row = Box::new(row.clone());
-        let request = if closable(&row) {
-            Request::Close {
-                chat: chat.to_owned(),
-            }
-        } else {
-            Request::StopAndClose {
-                chat: chat.to_owned(),
-                turn: row.turn,
-            }
-        };
         if row.copy && self.windows.single() {
             if self.windows.close_copy(row, request, cx) {
                 self.take_out(chat, cx);
@@ -3155,12 +3246,18 @@ impl Model {
         );
     }
 
-    fn take_out(&mut self, chat: &str, cx: &mut Context<Self>) {
+    fn forget(&mut self, chat: &str) {
         self.positions.forget(chat);
-        self.opening.remove(chat);
+        if self.opening.contains_key(chat) {
+            self.unwatch(chat.into());
+        }
         self.edits.remove(chat);
         self.open.retain(|o| o.chat != chat);
         self.coming.retain(|c| c != chat);
+    }
+
+    fn take_out(&mut self, chat: &str, cx: &mut Context<Self>) {
+        self.forget(chat);
         let page = self.desk.page.clone();
         self.desk.closed(chat);
         if self.desk.page != page {

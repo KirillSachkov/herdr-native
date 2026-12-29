@@ -8,6 +8,7 @@ pub struct DraftTarget {
     folder: String,
     agent: String,
     opened: Time,
+    original: Time,
     session: Option<String>,
 }
 
@@ -31,11 +32,16 @@ impl Model {
         let agent = desk
             .agent_here()
             .map_or_else(|| desk.kept.agent.clone(), |a| a.agent.clone());
-        let (folder, opened, session) = match &desk.page {
-            Page::New => (desk.kept.folder.clone(), 0, None),
+        let (folder, opened, original, session) = match &desk.page {
+            Page::New => (desk.kept.folder.clone(), 0, 0, None),
             Page::Chat(chat) => {
                 let row = desk.row(chat)?;
-                (row.folder.clone(), row.opened, row.session.clone())
+                (
+                    row.folder.clone(),
+                    row.opened,
+                    row.first_opened(),
+                    row.session.clone(),
+                )
             }
             Page::Terminal(_) => return None,
         };
@@ -44,6 +50,7 @@ impl Model {
             folder,
             agent,
             opened,
+            original,
             session,
         })
     }
