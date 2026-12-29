@@ -25,6 +25,7 @@ What the owner chose and why. A cancelled decision stays, with what replaced it 
 
 ## Chosen by agents
 
+- **A draft without a recorded owner belongs to the thread with its ID** (29.12.2026, [#12](https://github.com/KirillSachkov/herdr-native/issues/12)). Profiles from before wire 58 name only the thread. The first version asked for further evidence and kept a separate window's draft in the profile unseen. Thread IDs are random UUIDs, so the ID is evidence enough, and hidden words are lost words. A recorded owner still decides when there is one.
 - **Closing an unsent copy in another window** (29.12.2026). [Kit](https://github.com/KirillSachkov/herdr-kit/blob/70b9f80829a1e4df90459c6350ef1f1a2c809cf7/tests/life.test.ts#L43-L54) clears the current draft when closing the copy succeeds. A second window can be editing its own message and file. Apply that choice only to the requesting window. Other drafts can be recovered explicitly because their authors did not close the copy. A refusal or a lost confirmation preserves the text.
 
 - **Confirm a Codex reset once** (28.12.2026). Windows can share a plan reading. An action belongs to one window and expires with that reading. A private app-server checks the profile and limits again before use. Save the retry key before asking, as a lost reply can follow an actual charge. Only a new confirmation can [retry](architecture.md#manual-plan-resets).

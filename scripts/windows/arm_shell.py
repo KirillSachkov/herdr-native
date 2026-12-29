@@ -27,8 +27,8 @@ def measure():
 
 
 def test():
-    # Keep the 15 s login and 30 s command lookup deadlines. A second
-    # powershell.exe starting at the same time can exhaust them on ARM64.
+    # Each test allows 120 s. A second powershell.exe starting at the same
+    # time can exhaust even that on ARM64.
     cargo = ["cargo", "test", "--locked", *os.environ["PKGS"].split(), "--bin", "herdr-app",
              "--config", 'profile.dev.package."*".opt-level=0',
              "--config", "profile.dev.package.herdr-shell.opt-level=0"]

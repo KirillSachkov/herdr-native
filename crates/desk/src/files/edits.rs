@@ -10,7 +10,6 @@ pub(super) enum Recovery {
 }
 
 use crate::desk::Thread as Window;
-use crate::shell::popout::DraftOwner;
 use feed::lang::book as tr;
 use gpui::AppContext;
 use serde::{Deserialize, Serialize};
@@ -44,7 +43,7 @@ enum Loading {
     #[default]
     Ready,
     Reading,
-    Failed(String, Option<Box<DraftOwner>>),
+    Failed(String),
 }
 
 /// Plain data crosses from the disk worker. The editors and their shared
@@ -262,15 +261,11 @@ impl crate::Model {
 
     pub(crate) fn load_file_edits(&mut self, cx: &mut gpui::Context<Self>) {
         let mut edits = self.file_edits.borrow_mut();
-        let selected = match &mut edits.loading {
-            Loading::Ready => self.desk.kept.label_main_draft(),
-            Loading::Reading => return,
-            Loading::Failed(_, selected) => selected.take().map(|o| *o),
-        };
+        if matches!(edits.loading, Loading::Reading) {
+            return;
+        }
         let Some(folder) = edits.disk.folder.clone() else {
-            self.desk
-                .kept
-                .label_window_drafts(&edits, selected.as_ref());
+            self.desk.kept.label_window_drafts(&edits);
             return;
         };
         edits.loading = Loading::Reading;
@@ -282,7 +277,7 @@ impl crate::Model {
                 match loaded {
                     Ok(loaded) => {
                         edits.restore(loaded);
-                        m.desk.kept.label_window_drafts(&edits, selected.as_ref());
+                        m.desk.kept.label_window_drafts(&edits);
                         for (_, row) in std::mem::take(&mut edits.unlisted) {
                             if m.desk.row(&row.chat).is_none()
                                 && (edits.has_separate(&row)
@@ -292,9 +287,7 @@ impl crate::Model {
                             }
                         }
                     }
-                    Err(e) => {
-                        edits.loading = Loading::Failed(e.to_string(), selected.map(Box::new))
-                    }
+                    Err(e) => edits.loading = Loading::Failed(e.to_string()),
                 }
                 cx.notify();
             });
@@ -340,7 +333,7 @@ impl Edits {
         match &self.loading {
             Loading::Ready => None,
             Loading::Reading => Some(tr::READING_FILE_DRAFTS.get().into()),
-            Loading::Failed(error, _) => {
+            Loading::Failed(error) => {
                 Some(format!("{} · {error}", tr::FILE_DRAFTS_UNAVAILABLE.get()))
             }
         }
@@ -460,12 +453,8 @@ impl Edits {
         }
     }
 
-    pub(crate) fn legacy_window(
-        &self,
-        chat: &str,
-        selected: Option<(talk::Time, &str)>,
-    ) -> Option<(talk::Time, String)> {
-        let mut known = selected.map(|(at, folder)| (at, folder.to_owned()));
+    pub(crate) fn legacy_window(&self, chat: &str) -> Option<(talk::Time, String)> {
+        let mut known = None;
         for (window, slot) in self.windows.iter().filter(|(w, _)| w.chat == chat) {
             let edits = slot.borrow();
             if edits.all.is_empty() {
@@ -703,8 +692,7 @@ mod tests {
         let file = folder.join(format!("window-{:x}.json", Sha256::digest(key)));
         fs::write(file, br#"{"window":{"chat":"a","opened":3},"edit":{"root":"/w/shop","path":"cart.txt","text":"old","version":"one"}}"#).unwrap();
         let mut main = Edits::new(Some(folder));
-        assert_eq!(main.legacy_window("a", None), Some((3, "/w/shop".into())));
-        assert_eq!(main.legacy_window("a", Some((4, "/w/shop"))), None);
+        assert_eq!(main.legacy_window("a"), Some((3, "/w/shop".into())));
         let mut other = row("a", 3);
         other.folder = "/w/site".into();
         assert!(!main.has_separate(&other));

@@ -390,64 +390,34 @@ impl Kept {
         }
     }
 
-    pub(crate) fn label_main_draft(&mut self) -> Option<DraftOwner> {
-        // Old profiles used only the chat name. Use evidence from that
-        // profile, never a later list supplied by a reconnected engine.
-        let selected = self.selected_session.as_ref().and_then(|s| {
-            Some(DraftOwner {
-                thread: Thread {
-                    chat: s.chat.clone()?,
-                    opened: s.created,
-                    folder: s.folder.clone(),
-                },
-                agent: s.agent.clone(),
-                temporary: false,
-                version: Arc::default(),
-            })
-        });
-        if let Some(owner) = &selected
-            && self.drafts.iter().any(|(id, _)| id == &owner.thread.chat)
-        {
-            self.draft_owners
-                .entry(owner.thread.chat.clone())
-                .or_insert_with(|| owner.clone());
-        }
-        selected
-    }
-
-    pub(crate) fn label_window_drafts(
-        &mut self,
-        files: &crate::files::Edits,
-        selected: Option<&DraftOwner>,
-    ) {
+    /// A file left by the same window tells when its thread was opened.
+    /// Without one the draft waits for the thread it names.
+    pub(crate) fn label_window_drafts(&mut self, files: &crate::files::Edits) {
         for (chat, slot) in &mut self.window_drafts {
-            if slot.owner.is_some() || slot.unidentified {
-                continue;
-            }
-            let selected = selected.filter(|s| s.thread.chat == *chat);
-            let evidence = selected.map(|s| (s.thread.opened, s.thread.folder.as_str()));
-            if let Some((opened, folder)) = files.legacy_window(chat, evidence) {
+            if slot.owner.is_none()
+                && let Some((opened, folder)) = files.legacy_window(chat)
+            {
                 slot.owner = Some(DraftOwner {
                     thread: Thread {
                         chat: chat.clone(),
                         opened,
                         folder,
                     },
-                    agent: selected.map(|s| s.agent.clone()).unwrap_or_default(),
+                    agent: String::new(),
                     temporary: false,
                     version: Arc::default(),
                 });
-            } else {
-                slot.unidentified = true;
             }
         }
     }
 
+    /// Older profiles did not record an owner. Names of threads are random,
+    /// so such a slot belongs to the thread it is saved under.
     pub(crate) fn window_slot(&self, row: &Row) -> Option<&String> {
         self.window_drafts.iter().find_map(|(key, slot)| {
             slot.owner
                 .as_ref()
-                .is_some_and(|owner| owner.owns(row))
+                .map_or(*key == row.chat, |owner| owner.owns(row))
                 .then_some(key)
         })
     }

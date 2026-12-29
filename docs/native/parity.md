@@ -2,7 +2,7 @@
 
 What the mod does, as the checklist of the native rewrite: 1562 behaviours in 32 areas. Why it exists and when it is complete: [brief.md](brief.md#parity).
 
-**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `70b9f80` (0.24.2, 28.12.2026). Before a stage ends, go through its commits since this one and move the name forward.
+**Source:** [herdr-kit](https://github.com/KirillSachkov/herdr-kit) at `70b9f80` (0.24.2, 28.12.2026). The target is [frozen there](decisions.md).
 
 ## How to read it
 

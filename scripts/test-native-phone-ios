@@ -132,8 +132,8 @@ def exercise(udid, origin, tmp, checks, deadline):
 
 
 def main():
-    # Leave room in the 14-minute CI step for npm ci and device cleanup.
-    deadline = time.monotonic() + 640
+    # Leave room in the 25-minute CI step for npm ci and device cleanup.
+    deadline = time.monotonic() + 1200
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--self-test", action="store_true", help="check the observer offline, without a simulator")

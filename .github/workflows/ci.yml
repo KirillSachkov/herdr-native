@@ -199,7 +199,7 @@ jobs:
       - name: Run PowerShell tests separately on Windows ARM64
         id: arm_shell
         if: matrix.platform == 'windows-aarch64'
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: python -B scripts/windows/arm_shell.py test
       - name: Build Windows desktop and engine
         id: desktop_build

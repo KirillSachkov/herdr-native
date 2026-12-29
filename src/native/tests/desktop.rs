@@ -27,7 +27,12 @@ fn fixture(root: &Path, built: &Path, id: &str) {
     }
     fs::write(root.join("session"), id).unwrap();
     let bin = root.join("app/Contents/MacOS");
-    fs::copy(built.join("examples/trial"), bin.join("trial")).unwrap();
+    // Written by another process: a test never starts what it holds open.
+    let copied = Command::new("/bin/cp")
+        .arg(built.join("examples/trial"))
+        .arg(bin.join("trial"))
+        .status();
+    assert!(copied.unwrap().success());
     symlink(built.join("herdr-app"), bin.join("window")).unwrap();
     symlink(
         built.join("herdr-native-engine"),

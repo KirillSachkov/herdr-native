@@ -1469,8 +1469,9 @@ impl Model {
                 }
                 // Keep the receipt and its notes, but never restore
                 // text into a new conversation that reuses the ID.
+                // A queue edit is the only copy once the engine lets go of
+                // it: its reply still returns the words to their thread.
                 Asked::Command(chat, _)
-                | Asked::Unqueue(chat, ..)
                 | Asked::Send {
                     chat,
                     draft: Some(_),

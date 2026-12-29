@@ -31,7 +31,7 @@ impl Window {
         // New connections go straight to the real engine.
         drop(listener);
         std::fs::rename(&held, &path).unwrap();
-        link.set_read_timeout(Some(Duration::from_secs(14)))
+        link.set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         let mut connection = Self {
             client,

@@ -32,8 +32,6 @@ use talk::wire::{NextAgent, Request, Row};
 pub(crate) struct WindowDraft {
     #[serde(skip_serializing_if = "Option::is_none")]
     owner: Option<DraftOwner>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    unidentified: bool,
     draft: Draft,
     #[serde(skip_serializing_if = "Option::is_none")]
     answer_for: Option<Recipient>,
@@ -79,7 +77,6 @@ impl WindowDraft {
         );
         let saved = Self {
             owner: Some(DraftOwner::field(row, kept)),
-            unidentified: false,
             draft,
             answer_for: kept.answer_for.get(chat).cloned(),
             first_for: kept.first_for.get(chat).cloned(),

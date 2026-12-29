@@ -1630,6 +1630,22 @@ fn a_late_queue_edit_and_a_new_draft_for_another_agent_stay_separate(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_queue_edit_outlives_a_close_that_overtakes_its_receipt(cx: &mut TestAppContext) {
+    let mut s = queue_edit_scene(cx);
+    let row = s.desk(|d| d.row("a").unwrap().clone());
+    s.press("edit-0");
+    let to = s.last.get();
+    s.rows(vec![], &["a"]);
+    s.hear(vec![Word::News(News::Reply { to, error: None })]);
+    s.rows(vec![row], &[]);
+    s.go(Page::Chat("a".into()));
+    s.tell("a", Head::default());
+    s.frame(240);
+    assert_eq!(s.field(), "review this");
+    assert_eq!(files(&s), ["logo.png"]);
+}
+
+#[gpui::test]
 fn a_queue_edit_never_drops_the_message_if_the_field_belongs_to_a_different_agent(
     cx: &mut TestAppContext,
 ) {

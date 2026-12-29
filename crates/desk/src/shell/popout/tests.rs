@@ -566,43 +566,48 @@ fn a_missing_copy_never_turns_a_private_answer_or_note_into_an_ordinary_message(
     });
 }
 
+/// Profiles from before owners were recorded name only the thread, and its
+/// first opening may have moved on while no window was looking.
 #[test]
-fn legacy_drafts_require_evidence_from_the_original_profile() {
-    let files = crate::files::Edits::new(None);
+fn a_draft_without_an_owner_returns_to_the_thread_it_names() {
     let row = Row {
         chat: "shop".into(),
         folder: "/shop".into(),
         opened: 4,
         ..Default::default()
     };
-    let legacy = || {
-        serde_json::from_value::<Kept>(serde_json::json!({
-            "window_drafts":{"shop":{"draft":{"text":"saved text","files":[]}}}
-        }))
-        .unwrap()
+    let mut kept = serde_json::from_value::<Kept>(serde_json::json!({
+        "selected_session":{"chat":"shop","created":3,"agent":"claude","folder":"/shop",
+            "session":"tea","project":"/shop","title":"Tea","updated":3},
+        "drafts":[["shop",{"text":"main text","files":[]}]],
+        "window_drafts":{
+            "shop":{"draft":{"text":"window text","files":["/shop/tea.md"]}},
+            "site":{"unidentified":true,"draft":{"text":"another","files":[]}}
+        }
+    }))
+    .unwrap();
+    kept.label_window_drafts(&crate::files::Edits::new(None));
+    kept.check_draft_owner(&row);
+    assert_eq!(kept.drafts[0].1.text, "main text");
+    assert!(kept.parked.is_empty() && kept.draft_owners["shop"].owns(&row));
+    let slot = kept.window_slot(&row).unwrap();
+    assert_eq!(slot, "shop");
+    assert_eq!(Windows::default().reserve(&kept, &row), "shop");
+    let opened = WindowDraft::initial(&kept, &row, kept.window_drafts.get(slot));
+    assert_eq!(opened.drafts[0].1.text, "window text");
+    assert_eq!(opened.drafts[0].1.files, ["/shop/tea.md"]);
+    let site = Row {
+        chat: "site".into(),
+        ..row.clone()
     };
-    let selected = || talk::Past {
-        chat: Some(row.chat.clone()),
-        created: row.opened,
-        agent: "claude".into(),
-        folder: "/shop".into(),
-        ..Default::default()
+    assert_eq!(kept.window_slot(&site).unwrap(), "site");
+    // An owner on record still keeps its words from another thread.
+    let other = Row {
+        opened: 9,
+        ..row.clone()
     };
-    let mut known = legacy();
-    known.selected_session = Some(selected());
-    let evidence = known.label_main_draft();
-    known.label_window_drafts(&files, evidence.as_ref());
-    assert_eq!(known.window_slot(&row), Some(&row.chat));
-    let mut unknown = legacy();
-    let evidence = unknown.label_main_draft();
-    unknown.label_window_drafts(&files, evidence.as_ref());
-    assert!(unknown.window_slot(&row).is_none());
-    // Saving a later visit to an unrelated chat does not prove ownership.
-    unknown.selected_session = Some(selected());
-    let mut again: Kept = serde_json::from_slice(&serde_json::to_vec(&unknown).unwrap()).unwrap();
-    let evidence = again.label_main_draft();
-    again.label_window_drafts(&files, evidence.as_ref());
-    assert!(again.window_slot(&row).is_none());
+    kept.window_drafts.get_mut("shop").unwrap().owner = Some(DraftOwner::new(&other, None));
+    assert!(kept.window_slot(&row).is_none());
 }
 
 #[test]
