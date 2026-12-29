@@ -4,17 +4,23 @@
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 const INSTALL: &str = include_str!("../../../scripts/install-native");
 const LAUNCHER: &str = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/installed\"\n";
 
+/// Written by another process. One that a parallel test is starting would
+/// keep our own handle open, and Linux runs no file that is open for writing.
 fn program(home: &Path, name: &str, body: &str) {
-    let file = home.join(name);
-    fs::write(&file, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
-    fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+    let body = format!("#!/bin/sh\nset -eu\n{body}\n");
+    let write = "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"";
+    let mut writer = Command::new("/bin/sh");
+    writer
+        .args(["-c", write, "sh"])
+        .arg(home.join(name))
+        .arg(body);
+    assert!(writer.status().unwrap().success());
 }
 fn bootstrap(os: &str, cpu: &str, args: &[&str], case: &str) -> (bool, String, String, String) {
     let station = tempfile::tempdir().unwrap();

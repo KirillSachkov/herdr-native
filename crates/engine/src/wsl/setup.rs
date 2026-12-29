@@ -156,16 +156,22 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn wsl_connect_finds_the_windows_command_under_a_unicode_profile() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         let launch = root.join("Чай с мятой/.local/bin/herdr-native.ps1");
         fs::create_dir_all(launch.parent().unwrap())?;
+        // Written by another process. One that a parallel test is starting would
+        // keep our own handle open, and Linux runs no file that is open for writing.
         let shell = |name, contents: &str| -> Result<()> {
-            let at = root.join(name);
-            fs::write(&at, format!("#!/bin/sh\nset -eu\n{contents}\n"))?;
-            fs::set_permissions(at, fs::Permissions::from_mode(0o700))?;
+            let body = format!("#!/bin/sh\nset -eu\n{contents}\n");
+            let write = "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"";
+            let mut writer = Command::new("/bin/sh");
+            writer
+                .args(["-c", write, "sh"])
+                .arg(root.join(name))
+                .arg(body);
+            ensure!(writer.status()?.success(), "Cannot write {name}");
             Ok(())
         };
         shell(

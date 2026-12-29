@@ -2,16 +2,22 @@
 use super::*;
 use crate::pasted::host::{Paste, take};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 #[test]
 fn wsl_windows_clipboard_distinguishes_files_from_pixels_and_reveals_the_copy() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    // Written by another process. One that a parallel test is starting would
+    // keep our own handle open, and Linux runs no file that is open for writing.
     let program = |name, script: &str| {
-        let path = root.join(name);
-        fs::write(&path, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        let body = format!("#!/bin/sh\nset -eu\n{script}\n");
+        let write = "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"";
+        let mut writer = Command::new("/bin/sh");
+        writer
+            .args(["-c", write, "sh"])
+            .arg(root.join(name))
+            .arg(body);
+        assert!(writer.status().unwrap().success());
     };
     program(
         "powershell.exe",

@@ -3,7 +3,7 @@
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -28,6 +28,16 @@ fn built() -> PathBuf {
 /// The engine that was built together with the tests, also with those of the window.
 pub fn program() -> PathBuf {
     built().join("herdr-native-engine")
+}
+
+/// Write a program for a test, by another process. One that a parallel test is
+/// starting would keep our own handle open, and Linux runs no file that is
+/// open for writing.
+pub fn script(path: &Path, body: &str) {
+    let write = "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"";
+    let mut writer = std::process::Command::new("/bin/sh");
+    writer.args(["-c", write, "sh"]).arg(path).arg(body);
+    assert!(writer.status().unwrap().success());
 }
 
 /// Milliseconds for a deaf agent, an idle one and an engine nobody needs.

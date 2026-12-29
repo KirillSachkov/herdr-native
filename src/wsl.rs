@@ -998,14 +998,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn core_probe_preserves_spaces_quotes_and_globs() {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::test_script; // herdr-native: a child process writes what the test runs.
         let root = std::env::temp_dir().join(format!("herdr-wsl-probe-{}", std::process::id()));
         let home = root.join("home O'Brien [literal]");
         let bin = home.join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let core = bin.join("hc");
-        std::fs::write(&core, "#!/bin/sh\nprintf 'hc 0.1.0\\n'\n").unwrap();
-        std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o755)).unwrap();
+        test_script::write(&core, "#!/bin/sh\nprintf 'hc 0.1.0\\n'\n");
         let probe = |configured: &str, shell: &Path| {
             Command::new("/bin/sh")
                 .args(["-c", find_core_script(), "sh", configured])
@@ -1032,8 +1031,7 @@ mod tests {
         }
         // A login shell may itself live at a path containing spaces.
         let login = root.join("login shell");
-        std::fs::write(&login, "#!/bin/sh\nprintf '%s\\n' \"$PROBE_CORE\"\n").unwrap();
-        std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o755)).unwrap();
+        test_script::write(&login, "#!/bin/sh\nprintf '%s\\n' \"$PROBE_CORE\"\n");
         let out = probe("", &login);
         assert!(out.status.success());
         assert_eq!(
@@ -1044,8 +1042,7 @@ mod tests {
         );
         // A configured executable that isn't hc must not prevent usual-dir discovery.
         let fake = root.join("not hc");
-        std::fs::write(&fake, "#!/bin/sh\necho other\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        test_script::write(&fake, "#!/bin/sh\necho other\n");
         assert!(
             probe(fake.to_str().unwrap(), Path::new("/bin/false"))
                 .status
@@ -1054,15 +1051,13 @@ mod tests {
         // A Windows core left in settings must be skipped, without even running it.
         let windows = root.join("hc.ExE");
         let marker = root.join("host-was-run");
-        std::fs::write(
+        test_script::write(
             &windows,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf ran > '{}'\necho 'hc 0.1.0'\n",
                 marker.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&windows, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let out = probe(windows.to_str().unwrap(), Path::new("/bin/false"));
         assert!(out.status.success());
         assert_eq!(

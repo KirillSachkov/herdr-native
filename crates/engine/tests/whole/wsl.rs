@@ -6,16 +6,13 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use talk::{Event, Message};
 
-fn program(path: &Path, script: &str) -> Result<()> {
-    fs::write(path, format!("#!/bin/sh\nset -eu\n{script}\n"))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    Ok(())
+fn program(path: &Path, script: &str) {
+    super::rig::script(path, &format!("#!/bin/sh\nset -eu\n{script}\n"));
 }
 
 #[test]
@@ -41,7 +38,7 @@ exec /usr/bin/env -i HOME="$here" SHELL=/bin/sh PATH=/usr/bin:/bin \
   HC_SESSION=test-wsl HERDR_APP_HOME="$here/profile" HERDR_NATIVE_HOME="$here/engine" \
   WSL_DISTRO_NAME=Shop STAND_IN_HOME="$here/agent" "$@"
 "#,
-    )?;
+    );
     let binary = super::rig::program()
         .with_file_name("examples")
         .join("stand-in");
@@ -53,11 +50,11 @@ exec /usr/bin/env -i HOME="$here" SHELL=/bin/sh PATH=/usr/bin:/bin \
 printf '%s' "$PWD" >"$HOME/cwd"
 exec "$HOME/agent/codex" "$@"
 "#,
-    )?;
+    );
     assert!(Machine::probe(launcher.clone(), "Site", &["codex"]).is_err());
     let guest = Machine::probe(launcher, "Shop", &["codex", "missing-shop-agent"])?;
     assert!(guest.program("missing-shop-agent").is_none());
-    program(&bin.join("missing-shop-agent"), "exit 0")?;
+    program(&bin.join("missing-shop-agent"), "exit 0");
     assert!(guest.refresh(&["codex", "missing-shop-agent"])?);
     assert!(guest.program("missing-shop-agent").is_some());
     assert!(!guest.refresh(&["codex", "missing-shop-agent"])?);

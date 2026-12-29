@@ -476,14 +476,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_check_runs_in_the_persons_shell_and_falls_back_to_sh_only_when_it_cannot() {
-        use std::os::unix::fs::PermissionsExt;
         let temp = if cfg!(target_os = "linux") { std::path::PathBuf::from("/var/tmp") } else { std::env::temp_dir() };
         let dir = temp.join(format!("herdr-other-shell-check-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("rc")).unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_script::write(&path, &format!("#!/bin/sh\n{body}\n")); // herdr-native: a child writes it.
             path.to_string_lossy().into_owned()
         };
         // Only the person's shell can find it: its rc adds `rc` to PATH.

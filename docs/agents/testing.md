@@ -15,6 +15,6 @@ These seams are agreed; ask the owner only about a new kind of seam:
 
 Before an engine test of one crate build what it starts: `cargo build --locked -p engine --bins --examples`. A stale stand-in fails the test for the wrong reason.
 
-One test covers one risk. While building run what the change touches; the checks of [the settings](project-settings.md) once at the end. The name of the test goes into its row of [parity.md](../native/parity.md).
+One test covers one risk. Which tests are worth keeping, removing one, flaky ones: [tests.md](../../.agents/skills/pipeline/tests.md) of the `pipeline` skill. A script that a test runs is written by another process, as `script` in `crates/engine/tests/whole/rig.rs` does: a program that a parallel test is starting would keep our own handle open, and Linux answers “Text file busy”. While building run what the change touches; the checks of [the settings](project-settings.md) once at the end. The name of the test goes into its row of [parity.md](../native/parity.md).
 
 Tests may use invented sessions, homes and projects only: never the owner's profile, a signed-in agent or the network. The ignored tests `real` talk to the real agents on the owner's plan: ask before each run.

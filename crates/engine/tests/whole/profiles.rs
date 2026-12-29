@@ -2,7 +2,7 @@
 use super::*;
 use ::client::agent_profile::Profile;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 fn rig() -> Rig {
     let name = format!("hn-{}-profiles", uuid::Uuid::new_v4().simple());
@@ -13,7 +13,7 @@ fn rig() -> Rig {
 
 fn wrapper(rig: &Rig, name: &str) -> Profile {
     let path = rig.root.join("home").join(format!("{name} launch"));
-    let script = format!(
+    let body = format!(
         r#"#!/bin/sh
 set -eu
 [ "$1" = "--folder" ]
@@ -25,8 +25,7 @@ echo opened >> "$STAND_IN_HOME/custom-{name}"
 exec "$HOME/.local/bin/{name}" "$@"
 "#
     );
-    fs::write(&path, script).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    script(&path, &body);
     Profile::from_fields(
         path.to_str().unwrap(),
         "--folder\nshop space ; $HOME *",
@@ -216,11 +215,10 @@ fn startup_diagnostics_cannot_copy_a_forwarded_environment_value_into_the_journa
     let rig = rig();
     let mut view = rig.view();
     let profile = wrapper(&rig, "claude");
-    fs::write(
-        &profile.command,
+    script(
+        Path::new(&profile.command),
         "#!/bin/sh\nprintf '%s\\n' \"$SHOP_TARGET\" >&2\nexit 1\n",
-    )
-    .unwrap();
+    );
     profile
         .save(rig.home().path(), "claude", &Profile::default())
         .unwrap();
