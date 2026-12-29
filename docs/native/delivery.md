@@ -1,5 +1,7 @@
 # Nine tickets for Herdr Native
 
+Evidence and acceptance cases. The scope and the order of work are in [the goal](../agents/compass.md) and the Issues, where they differ from this page.
+
 The unit of delivery is a working user flow. [Parity](parity.md) keeps the detailed Kit cases and test names. [Features](research/features.md) records the additions from other applications. A ticket can need both implementation and verification.
 
 ## Baseline

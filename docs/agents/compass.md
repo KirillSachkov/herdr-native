@@ -14,7 +14,7 @@ The owner works a whole day in Herdr Native in place of the ordinary Herdr with 
 
 In order: the first that fits decides.
 
-1. **A person's words over everything else.** A chat, a draft or a file is never lost, repeated or sent elsewhere; in doubt say so and keep it. ([Goal of the engine](../native/decisions.md), 25.12.2026)
+1. **A person's words over everything else.** A chat, a draft or a file is never lost, repeated or sent elsewhere; in doubt say so and keep it. (25.12.2026)
 2. **The behaviour of herdr-kit 0.24.2 over a better idea.** Parity comes before new abilities; the better idea becomes an Issue `idea`. (25.12.2026)
 3. **The owner's present setup over a cleaner design:** themes, layout, keys, wording stay as they are. (26.12.2026)
 4. **Native and smooth over quick to write.** A broken budget stops the feature. (25.12.2026)

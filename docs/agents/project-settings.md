@@ -11,7 +11,7 @@ The `pipeline` skill holds the order of work. Here is what this project decides.
 | Delivery | Main: a task branch, rebased on fresh `origin/master`, then `git push origin HEAD:master` as a fast-forward. A rebase without conflicts keeps the review and the verification; repeat the checks when it brought code. Push a finished change once: each push cancels the CI of the one before. A commit that touches `.github/workflows` needs the login of `gh`: `git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin HEAD:master` |
 | Workplace | [One builder at a time](#workplace) |
 | Checks | [Below](#checks) |
-| CI | [Two workflows](#ci) on Linux and Windows, 15–35 minutes. Red means a fault. macOS is tested by you, before the push. The merge does not wait for CI: go on, and a red run is the next task |
+| CI | [Two workflows](#ci) on Linux and Windows, 15–35 minutes. Red means a fault. macOS is tested by you, before the push. The merge does not wait for CI, the Issue does: let the end of the run wake you, close on green, repair a red one at once |
 | Verification | `verify-app` with [verify.md](verify.md) |
 | Tests | [testing.md](testing.md) |
 | Work of several tasks | A queue: one task, one thread, one builder, merged before the next starts. No specs with implementers here: one `target/` lets only one agent build |
@@ -22,6 +22,7 @@ The `pipeline` skill holds the order of work. Here is what this project decides.
 A build takes 25–60 GB, so there is one `target/`, in the primary checkout, and whoever builds works there on a task branch.
 
 - The checkout has uncommitted files, commits that are not on `origin/master` and not on a pushed branch of a `waiting` Issue, or a `cargo` at work → another session holds it. Leave its files, branch and `target/`: two builds in one `target/` also swap the engine under each other's tests. Take a task that needs no build, or tell the owner the checkout is held and wait.
+- On Show, or when you hand over a finished task, everything is on a pushed branch, the card's text is on the Issue, and the checkout is back on a clean `master`.
 - A change without a build, such as documents, scripts or instructions, goes into a worktree `~/Worktrees/herdr-native/<task>` at any time.
 - The owner wants a second build at once → such a worktree with its own `target/`, when `df -h ~` shows 80 GB free. `git submodule update --init` first: the terminal library is a submodule.
 

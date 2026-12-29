@@ -49,6 +49,6 @@ Publishing a release or an installer, installing over the ordinary Herdr, writin
 | What is proven, a known gap | `docs/native/plan.md` above the journal, in the same commit as the work. The next step is the Issue's |
 | A decision of the owner, with its date and reason | `docs/native/decisions.md` |
 | A choice made by an agent | the same file, section “Chosen by agents” |
-| A capability of herdr-kit is carried over, or herdr-kit got a new one | `docs/native/parity.md`, in the same commit |
+| A capability of herdr-kit is carried over | `docs/native/parity.md`, in the same commit |
 | Something learned about another app | `docs/native/research/`, with a link and a date |
 | How this app is built | `docs/native/architecture.md` |
