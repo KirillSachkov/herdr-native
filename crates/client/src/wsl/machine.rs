@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -61,6 +61,69 @@ fn base(executable: &Path, name: &str) -> Command {
     launch
 }
 
+/// What wsl.exe itself said in place of the command. Windows sometimes
+/// refuses this way for part of a second.
+#[derive(Debug)]
+pub struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "wsl.exe refused the command")?;
+        if !self.0.is_empty() {
+            write!(f, ": {}", self.0)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// wsl.exe ends with -1 of its own, a Linux program with 0 to 255.
+fn refused(status: ExitStatus) -> bool {
+    // A stand-in on Unix keeps the last byte alone.
+    status.code() == Some(if cfg!(windows) { -1 } else { 255 })
+}
+
+fn words(bytes: &[u8]) -> String {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) if !text.contains('\0') => text.to_owned(),
+        // Older versions ignore WSL_UTF8.
+        _ => {
+            let units: Vec<_> = bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            String::from_utf16_lossy(&units)
+        }
+    };
+    let line = text.trim_start_matches('\u{feff}').split_whitespace();
+    line.collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect()
+}
+
+/// Read what a command prints. After a refusal of wsl.exe it runs once more,
+/// so give it only commands that change nothing. An agent, a terminal and an
+/// installer start once: the exit code cannot prove that nothing has begun.
+pub fn ask(command: &mut Command, wait: Duration) -> Result<Vec<u8>> {
+    const PAUSE: Duration = Duration::from_secs(1);
+    match read(command, wait) {
+        Err(error) if error.is::<Refused>() => {
+            std::thread::sleep(PAUSE);
+            read(command, wait).map_err(|error| {
+                if error.is::<Refused>() {
+                    error.context("Tried twice")
+                } else {
+                    error
+                }
+            })
+        }
+        answer => answer,
+    }
+}
+
 fn read(command: &mut Command, wait: Duration) -> Result<Vec<u8>> {
     const LIMIT: u64 = 128 * 1024;
     let mut child = crate::background(command)
@@ -79,6 +142,10 @@ fn read(command: &mut Command, wait: Duration) -> Result<Vec<u8>> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
+                if refused(status) {
+                    let said = result.ok().and_then(|data| data.ok()).unwrap_or_default();
+                    return Err(Refused(words(&said)).into());
+                }
                 ensure!(status.success(), "WSL exited with {status}");
                 let data = result??;
                 ensure!(data.len() as u64 <= LIMIT, "WSL response exceeds 128 KiB");
@@ -124,7 +191,7 @@ impl Machine {
             .arg(include_str!("probe.sh").replace("\r\n", "\n"))
             .arg("herdr-native")
             .args(names);
-        let output = read(&mut command, Duration::from_secs(20))
+        let output = ask(&mut command, Duration::from_secs(20))
             .with_context(|| format!("Cannot reach WSL distribution {name}"))?;
         Self::parse(executable, name, &output)
     }
@@ -368,6 +435,15 @@ mod tests {
             "BROWSER:HERDR_NATIVE_HOME:OPENCODE_PERMISSION"
         );
         Ok(())
+    }
+
+    #[test]
+    fn wsl_words_are_read_in_either_encoding() {
+        let said = "Элемент не найден.\r\n";
+        let wide: Vec<u8> = said.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(words(&wide), "Элемент не найден.");
+        assert_eq!(words(said.as_bytes()), "Элемент не найден.");
+        assert_eq!(words(b""), "");
     }
 
     #[cfg(unix)]

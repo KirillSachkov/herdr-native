@@ -30,7 +30,12 @@ cargo clippy --quiet --all-targets $own -- -D warnings
 quick build --quiet -p engine --bins --examples
 unset HERDR_TEST_DARK
 quick test --quiet $own
-HERDR_TEST_DARK=1 quick test --quiet -p desk -p feed --test window
+# Linux and CI always test both themes. On a Mac the dark one runs when drawing changed.
+if [ "$(uname -s)" = Linux ] || [ -n "${CI:-}" ] || scripts/drawing-changed "$(git merge-base origin/master HEAD 2>/dev/null)"; then
+	HERDR_TEST_DARK=1 quick test --quiet -p desk -p feed --test window
+else
+	echo "native: drawing is as on origin/master, the dark theme is left to Linux"
+fi
 quick test --quiet -p engine --example preview --example trial --example seed
 if [ "${1:-}" = --cost ]; then
 	scripts/test-native-window --self-test

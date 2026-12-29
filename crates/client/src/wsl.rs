@@ -6,7 +6,7 @@ use std::borrow::Cow;
 mod selection;
 pub use selection::{active, assigned, check_settings, marker};
 mod machine;
-pub use machine::{Machine, activate, current};
+pub use machine::{Machine, Refused, activate, ask, current};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {

@@ -1,8 +1,12 @@
 # herdr-native: what this fork holds its own crates to (scripts/check-native):
 # formatting, clippy without warnings, tests. Publishes nothing.
 #
+# GitHub often has no free Mac and then cancels the job, so the Mac jobs start
+# by hand: gh workflow run native.yml -f mac=true
+#
 # Herdr's own ci.yml goes on checking the app this fork grew from.
 name: native
+run-name: ${{ inputs.mac && 'Mac by hand' || '' }}
 
 on:
   push:
@@ -10,12 +14,16 @@ on:
     paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      mac:
+        description: Mac jobs only
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.mac && '-mac' || '' }}
   cancel-in-progress: true
 
 env:
@@ -23,20 +31,21 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "1"
   CARGO_PROFILE_TEST_DEBUG: "1"
   CARGO_INCREMENTAL: "0"
-  SAVE_CACHES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+  SAVE_CACHES: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.mac) }}
 
 jobs:
   check:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { platform: macos-26-aarch64, runner: macos-26 }
-          - { platform: linux-x86_64, runner: ubuntu-22.04 }
-          - { platform: windows-x86_64, runner: windows-2022 }
-          - { platform: windows-aarch64, runner: windows-11-arm }
+        include: >-
+          ${{ fromJSON(inputs.mac
+          && '[{"platform": "macos-26-aarch64", "runner": "macos-26"}]'
+          || '[{"platform": "linux-x86_64", "runner": "ubuntu-22.04"},
+          {"platform": "windows-x86_64", "runner": "windows-2022"},
+          {"platform": "windows-aarch64", "runner": "windows-11-arm"}]') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.mac && 75 || 45 }}
     defaults:
       run:
         shell: bash
@@ -133,17 +142,32 @@ jobs:
         with:
           path: *cache-paths
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      # On the hosted Intel Mac the simulator still kept four cores at a load of
+      # 60 twenty minutes after its start, and Xcode never got the test going.
+      - name: Fetch the pinned public companion for the simulator
+        if: inputs.mac
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: KirillSachkov/herdr-kit
+          ref: c8e3ab5e756827ae6fbc82dcdd583a6bdc908a5d
+          persist-credentials: false
+          path: companion-source
+      - name: Safari, installed phone app and offline reload in an isolated simulator
+        if: inputs.mac
+        timeout-minutes: 25
+        run: |
+          mobile="$GITHUB_WORKSPACE/companion-source/mobile"
+          npm ci --ignore-scripts --no-audit --no-fund --prefix "$mobile"
+          export HERDR_PHONE_ENGINE="$GITHUB_WORKSPACE/target/debug/herdr-native-engine"
+          scripts/test-native-phone-ios --companion "$mobile"
 
-  # The Intel build exercises the second macOS package. It also has a
-  # simulator, so this check does not need the ARM64 desktop runner.
+  # The Intel build exercises the second macOS package.
   intel:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: inputs.mac
     runs-on: macos-26-intel
-    timeout-minutes: 55
+    timeout-minutes: 90
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -162,7 +186,6 @@ jobs:
           key: intel-v1-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'vendor/**', '.github/workflows/native.yml') }}
           restore-keys: intel-v1-${{ env.RUST_TOOLCHAIN }}-
       - name: Build the Intel engine and launcher
-        id: engine
         run: |
           test "$(uname -m)" = x86_64
           scripts/ci-sources restore
@@ -181,24 +204,17 @@ jobs:
           path: *cache-paths
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Upgrade and roll back two isolated Intel app bundles
-        timeout-minutes: 10
-        run: |
-          command -v rsvg-convert >/dev/null || brew install librsvg
-          python3 -B scripts/test-native-updates --built target/debug
-      - name: Fetch the pinned public companion for the simulator
-        id: companion
-        if: "!cancelled() && steps.engine.outcome == 'success' && runner.environment == 'github-hosted'"
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: KirillSachkov/herdr-kit
-          ref: c8e3ab5e756827ae6fbc82dcdd583a6bdc908a5d
-          persist-credentials: false
-          path: companion-source
-      - name: Safari, installed phone app and offline reload in an isolated simulator
-        if: "!cancelled() && steps.companion.outcome == 'success'"
-        timeout-minutes: 14
-        run: |
-          mobile="$GITHUB_WORKSPACE/companion-source/mobile"
-          npm ci --ignore-scripts --no-audit --no-fund --prefix "$mobile"
-          export HERDR_PHONE_ENGINE="$GITHUB_WORKSPACE/target/debug/herdr-native-engine"
-          scripts/test-native-phone-ios --companion "$mobile"
+        timeout-minutes: 25
+        run: python3 -B scripts/test-native-updates --built target/debug
+
+  # The one result to look at: a job that failed or was cancelled turns it red.
+  # Only intel may be skipped, and only when nobody asked for the Mac.
+  native:
+    needs: [check, intel]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          INTEL: ${{ inputs.mac && 'success' || 'skipped' }}
+        run: '[ "${{ needs.check.result }}" = success ] && [ "${{ needs.intel.result }}" = "$INTEL" ]'

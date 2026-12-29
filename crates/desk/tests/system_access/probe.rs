@@ -122,7 +122,11 @@ pub fn run() -> Result<()> {
         };
         return own_window(theme == "dark", layout);
     }
-    for (theme, layout) in ["light", "dark"]
+    // CI leaves the dark theme out when drawing has not changed.
+    let themes = std::env::var("HERDR_NATIVE_AX_THEMES").unwrap_or("light dark".into());
+    let themes: Vec<&str> = themes.split_whitespace().collect();
+    ensure!(!themes.is_empty(), "name a theme to test");
+    for (theme, layout) in themes
         .into_iter()
         .flat_map(|theme| [Layout::Wide, Layout::Narrow].map(|layout| (theme, layout)))
     {

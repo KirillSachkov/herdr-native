@@ -269,10 +269,19 @@ fn listen(home: &Home, id: &str, serve: impl FnOnce(UnixListener) -> Result<()>)
     // The engine may end, its terminal may close: that is not about the agent.
     #[cfg(unix)]
     kin::orphan::begin()?;
-    client::wsl::activate(home, &[])?;
+    // Before WSL, which may take seconds: a recovering engine looks for the
+    // socket for one, then starts another agent.
     let socket = home.host(id)?;
     let listener = UnixListener::bind(&socket).with_context(|| format!("{}", socket.display()))?;
-    let result = serve(listener);
+    let result = match client::wsl::activate(home, &[]) {
+        Ok(()) => serve(listener),
+        Err(why) => {
+            // Take the whole request first, the engine reads after writing it.
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            report::<()>(Err(&NoStart::Other(format!("{why:#}"))));
+            Err(why)
+        }
+    };
     let _ = std::fs::remove_file(&socket);
     result
 }
@@ -423,12 +432,18 @@ pub(crate) fn start(spec: &Spec) -> Result<Child, NoStart> {
 /// Only OpenCode needs a version check before initialize. Its permission
 /// setting has a different name and format starting in version 2.
 fn opencode_version(program: &crate::programs::Executable) -> Result<String, NoStart> {
-    let fail =
-        || NoStart::Other("Could not determine OpenCode version for permission rules".into());
+    const FAIL: &str = "Could not determine OpenCode version for permission rules";
+    let fail = || NoStart::Other(FAIL.into());
+    let mut command = crate::wsl::command(configured(program)?, None)
+        .map_err(|why| NoStart::Other(why.to_string()))?;
+    command.arg("--version");
+    if client::wsl::current().is_some() {
+        let said = client::wsl::ask(&mut command, Duration::from_secs(5))
+            .map_err(|why| NoStart::Other(format!("{FAIL}: {why:#}")))?;
+        return version_in(&said).ok_or_else(fail);
+    }
     let mut child = kin::spawn(
-        crate::wsl::command(configured(program)?, None)
-            .map_err(|why| NoStart::Other(why.to_string()))?
-            .arg("--version")
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null()),
@@ -464,7 +479,11 @@ fn opencode_version(program: &crate::programs::Executable) -> Result<String, NoS
         return Err(fail());
     }
     let len = stdout.read(&mut bytes).map_err(|_| fail())?;
-    String::from_utf8_lossy(&bytes[..len])
+    version_in(&bytes[..len]).ok_or_else(fail)
+}
+
+fn version_in(said: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(said)
         .split_whitespace()
         .rev()
         .find(|v| {
@@ -473,7 +492,6 @@ fn opencode_version(program: &crate::programs::Executable) -> Result<String, NoS
                 .is_some_and(|(major, _)| major.parse::<u32>().is_ok())
         })
         .map(str::to_owned)
-        .ok_or_else(fail)
 }
 
 fn setup_acp(

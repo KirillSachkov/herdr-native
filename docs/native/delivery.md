@@ -1,5 +1,7 @@
 # Nine tickets for Herdr Native
 
+Evidence and acceptance cases. The scope and the order of work are in [the goal](../agents/compass.md) and the Issues, where they differ from this page.
+
 The unit of delivery is a working user flow. [Parity](parity.md) keeps the detailed Kit cases and test names. [Features](research/features.md) records the additions from other applications. A ticket can need both implementation and verification.
 
 Read [Orca](research/orca.md) for session recovery in [#1](#agents), [bb](research/bb.md) for child notifications in [#7](#conversations) and [T3 Code](research/t3code.md) for file checkpoints in [#8](#review). The ticket sections link to the specific source files and revisions.
@@ -199,7 +201,7 @@ On Mac and Linux the GPUI test window opens a copied conversation, searches clos
 
 The [local update check](updates.md) also has a `--core` mode for Unix. The same terminal must accept a new command while a question is open, after the update, after the answer, after the rollback and after switching forward again.
 
-Local packages passed upgrade, rollback and reinstallation on macOS and Linux ARM64. The running agent kept its question through an explicit update. Rollback waited for the answer. The journal, keys, theme and latest layout survived a second update. These runs used a stand-in and local distribution metadata. The same package test and the iPhone Simulator use the [Intel macOS 26 image](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-Readme.md) independently of the Apple Silicon queue. [Linux x64](https://github.com/KirillSachkov/herdr-native/actions/runs/52305851403/job/161763879641) and [Windows x64](https://github.com/KirillSachkov/herdr-native/actions/runs/52305851403/job/161763879709) also switched between two locally built packages. A trial now defers automatic probes on every launch. The window searches the imported copy even when the index cannot be read. Titles, folder names and message text can be private.
+Local packages passed upgrade, rollback and reinstallation on macOS and Linux ARM64. The running agent kept its question through an explicit update. Rollback waited for the answer. The journal, keys, theme and latest layout survived a second update. These runs used a stand-in and local distribution metadata. The same package test uses the [Intel macOS 26 image](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-Readme.md) independently of the Apple Silicon queue. The iPhone Simulator check waits for an Apple Silicon runner, [Intel is too slow for it](decisions.md). [Linux x64](https://github.com/KirillSachkov/herdr-native/actions/runs/52305851403/job/161763879641) and [Windows x64](https://github.com/KirillSachkov/herdr-native/actions/runs/52305851403/job/161763879709) also switched between two locally built packages. A trial now defers automatic probes on every launch. The window searches the imported copy even when the index cannot be read. Titles, folder names and message text can be private.
 
 ## Evidence
 

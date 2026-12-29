@@ -1,12 +1,12 @@
 //! Only standalone private fixtures. Neither gh nor curl leaves this directory.
 use super::*;
-use crate::{layout::BIN, network::Network};
+use crate::{layout::BIN, network::Network, network::tests::program};
 use serde_json::json;
 use std::cell::RefCell;
 use std::fs;
 use std::io::{Cursor, Write};
-use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
 use tempfile::TempDir;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -14,17 +14,6 @@ struct Rig {
     root: TempDir,
     app: Layout,
     net: Network,
-}
-
-fn script(folder: &Path, name: &str, body: &str) -> PathBuf {
-    let path = folder.join(name);
-    fs::write(
-        &path,
-        format!("#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\n{body}\n"),
-    )
-    .unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-    path
 }
 
 impl Rig {
@@ -35,7 +24,7 @@ impl Rig {
         layout::mkdir(&path).unwrap();
         let app = Layout::create(&path).unwrap();
         let net = Network {
-            curl: script(
+            curl: program(
                 dir,
                 "curl",
                 r#"while [ "$1" != "--output" ]; do shift; done
@@ -46,7 +35,7 @@ case "$3" in
   *) exit 2 ;;
 esac"#,
             ),
-            gh: script(
+            gh: program(
                 dir,
                 "gh",
                 r#"test "$1" = attestation && test "$2" = verify && test -f "$3"

@@ -141,8 +141,11 @@ fn create_in(parent: &Path, folder: &str, title: &str, from: Option<&str>) -> Re
                 }
                 return Ok(path);
             }
+            // A held lock is another chat taking this name at the same moment.
             Err(talk::Trouble::Says(s))
-                if s.contains("already exists") || s.contains("already registered") =>
+                if s.contains("already exists")
+                    || s.contains("already registered")
+                    || s.contains(&format!("{candidate}.lock': File exists")) =>
             {
                 continue;
             }
@@ -346,5 +349,8 @@ mod tests {
         results.sort();
         assert_eq!(results, [format!("{first}-5"), format!("{first}-6")]);
         assert_eq!(repo::branches(&shop).unwrap().0.len(), 3);
+        // Git gives up on a name whose lock another process keeps for 100 ms.
+        fs::write(shop.join(".git/refs/heads/chat-cart-7.lock"), "").unwrap();
+        assert_eq!(create(), format!("{first}-8"));
     }
 }

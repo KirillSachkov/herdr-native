@@ -36,6 +36,8 @@ mod repo;
 mod review;
 mod shrink;
 pub mod terminal;
+#[cfg(all(test, unix))]
+mod test_script;
 mod tokens;
 pub mod upgrade;
 mod watch;

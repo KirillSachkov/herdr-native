@@ -73,12 +73,21 @@ fn check(file: &mut File, build: &Build) -> Result<()> {
 }
 
 pub(crate) fn run(command: &mut Command, seconds: u64) -> io::Result<bool> {
-    let mut child = client::background(command)
+    let command = client::background(command)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
     let end = Instant::now() + Duration::from_secs(seconds);
+    let mut child = loop {
+        match command.spawn() {
+            // Another child of ours, not yet at its own program, still holds
+            // the file just unpacked. Nothing has started.
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            child => break child?,
+        }
+    };
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status.success());
@@ -224,18 +233,20 @@ impl Network {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
     use tempfile::TempDir;
-    fn program(root: &Path, name: &str, body: &str) -> PathBuf {
+
+    /// Written by another process. One that a parallel test is starting would
+    /// keep our own handle open, and Linux runs no file that is open for writing.
+    pub(crate) fn program(root: &Path, name: &str, body: &str) -> PathBuf {
         let path = root.join(name);
-        fs::write(
-            &path,
-            format!("#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\n{body}\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let body = format!("#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\n{body}\n");
+        let write = "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"";
+        let mut writer = Command::new("/bin/sh");
+        writer.args(["-c", write, "sh"]).arg(&path).arg(body);
+        assert!(writer.status().unwrap().success());
         path
     }
 

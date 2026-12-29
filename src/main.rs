@@ -40,6 +40,8 @@ mod sprites;
 mod telemetry;
 mod feedback;
 mod terminal;
+#[cfg(all(test, unix))]
+mod test_script; // herdr-native: scripts are written by a child process.
 mod update;
 mod update_notes;
 mod vt;

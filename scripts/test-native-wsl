@@ -10,6 +10,7 @@ import shutil
 import subprocess as sp
 import sys
 import tempfile
+import time
 from urllib.request import urlopen
 
 
@@ -19,6 +20,16 @@ IMAGE = "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/alpine-mini
 DIGEST = "56e2810205c17a5dff78cdd7b2c2af4ccdef16f18d765d5bb0f527438b136676"
 OPTIONS = ["--config", 'profile.dev.package."*".opt-level=0',
            "--config", "profile.dev.package.herdr-shell.opt-level=0"]
+
+
+# Words of wsl.exe itself. Windows Server sometimes refuses commands this way
+# within part of a second and then accepts them again. The app repeats a look
+# after 1 s and then says that it was refused.
+REFUSED = ("Element not found.", "wsl.exe refused the command")
+
+
+class Refused(Exception):
+    pass
 
 
 def archive(where):
@@ -50,6 +61,24 @@ def distributions():
         return result
 
 
+def inside(words, env, script=None):
+    """Run a command in the guest. Wait up to 30 s while wsl.exe refuses it."""
+    end = time.monotonic() + 30
+    told = False
+    while True:
+        result = sp.run(words, input=script, env=env, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=60)
+        said = result.stdout.replace(b"\0", b"").decode("utf-8", "replace")
+        if not result.returncode or REFUSED[0] not in said or time.monotonic() > end:
+            break
+        if not told:
+            print("::warning::wsl.exe refused a command of this script. Waiting for it.", flush=True)
+            told = True
+        time.sleep(0.5)
+    sys.stdout.buffer.write(said.encode())
+    sys.stdout.flush()
+    result.check_returncode()
+
+
 def guest(wsl, name, env, root):
     mount = f"/{root}/" if root else "/mnt/"
     script = r"""
@@ -58,18 +87,27 @@ actual=$(wslpath -a -u 'C:\Windows')
 [ "$actual" = "$2"c/Windows ] || { echo "Unexpected drive mapping $actual" >&2; exit 1; }
 printf 'Alpine %s. Windows drive %s\n' "$(cat /etc/alpine-release)" "$actual"
 """
-    sp.run([wsl, "--distribution", name, "--cd", "/", "--exec", "/bin/sh", "-eu", "-s", "--", name, mount],
-           input=script.encode(), env=env, timeout=60, check=True)
+    inside([wsl, "--distribution", name, "--cd", "/", "--exec", "/bin/sh", "-eu", "-s", "--", name, mount],
+           env, script.encode())
 
 
 def check(name, env, args):
     print(f"Checking {name}", flush=True)
-    test = sp.run(["cargo", "test", "--locked", *OPTIONS, *args,
-                   "--", "--ignored", "--exact", name, "--nocapture", "--color", "never"],
-                  env=env, stdout=sp.PIPE, text=True, timeout=240)
-    print(test.stdout, flush=True)
+    try:
+        test = sp.run(["cargo", "test", "--locked", *OPTIONS, *args,
+                       "--", "--ignored", "--exact", name, "--nocapture", "--color", "never"],
+                      env=env, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=240)
+    except sp.TimeoutExpired as hung:
+        sys.stdout.buffer.write((hung.output or b"") + b"\n")
+        raise
+    # wsl.exe answers in UTF-16 between the UTF-8 lines of the test.
+    said = test.stdout.replace(b"\0", b"").decode("utf-8", "replace")
+    sys.stdout.buffer.write(said.encode() + b"\n")
+    sys.stdout.flush()
+    if test.returncode and any(words in said for words in REFUSED):
+        raise Refused(name)
     test.check_returncode()
-    if "test result: ok. 1 passed;" not in test.stdout:
+    if "test result: ok. 1 passed;" not in said:
         raise RuntimeError(f"Expected {name} to run")
 
 
@@ -103,8 +141,17 @@ def exercise(area, name, wsl, system):
         def trial(case, args):
             confirm_install()
             try:
-                check(case, env, args)
-            except sp.CalledProcessError:
+                try:
+                    check(case, env, args)
+                except Refused:
+                    print(f"::warning::wsl.exe refused a command of {case}. Trying once more.", flush=True)
+                    time.sleep(5)
+                    # The refused test could not remove its own agent link.
+                    inside([wsl, "--distribution", name, "--cd", "/", "--exec", "/bin/sh", "-eu", "-c",
+                            'l=$HOME/.local/bin/claude; case "$(readlink "$l")" in /tmp/hn-test-*) rm "$l";; esac'],
+                           host)
+                    check(case, env, args)
+            except (sp.CalledProcessError, Refused):
                 failures.append(case)
 
         if env.get("HERDR_TEST_WSL_EXPLORER") == "1":
@@ -133,12 +180,12 @@ def exercise(area, name, wsl, system):
         confirm_install()
         # Change only this guest, then verify the same transfer on a custom
         # DrvFS mount. Never restart WSL globally or touch a host setting.
-        sp.run([wsl, "--distribution", name, "--cd", "/", "--exec", "/bin/sh", "-eu", "-s", "--", name],
-               input=b"""[ "$WSL_DISTRO_NAME" = "$1" ] && [ -f /etc/alpine-release ] || exit 1
+        inside([wsl, "--distribution", name, "--cd", "/", "--exec", "/bin/sh", "-eu", "-s", "--", name],
+               host, b"""[ "$WSL_DISTRO_NAME" = "$1" ] && [ -f /etc/alpine-release ] || exit 1
 mkdir /volumes
 set -C
 printf '[automount]\\nroot = /volumes/\\n' >/etc/wsl.conf
-""", env=host, check=True, timeout=30)
+""")
         confirm_install()
         sp.run([wsl, "--terminate", name], env=host, check=True, timeout=30)
         guest(wsl, name, host, "volumes")

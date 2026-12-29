@@ -4,15 +4,17 @@ The `pipeline` skill holds the order of work. Here is what this project decides.
 
 | Question | Here |
 | --- | --- |
-| Merge | Waits for the owner's «вливай» |
+| Stage | Draft: nobody works in a build yet |
+| Merge | Live: merge by itself. The [trial build](https://github.com/KirillSachkov/herdr-native/issues/9) is the one Show |
+| Goal and principles | [compass.md](compass.md) |
 | After the merge | Nothing: `master` is the working version, [nobody uses a build](#release) |
 | Delivery | Main: a task branch, rebased on fresh `origin/master`, then `git push origin HEAD:master` as a fast-forward. A rebase without conflicts keeps the review and the verification; repeat the checks when it brought code. Push a finished change once: each push cancels the CI of the one before. A commit that touches `.github/workflows` needs the login of `gh`: `git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin HEAD:master` |
 | Workplace | [One builder at a time](#workplace) |
 | Checks | [Below](#checks) |
-| CI | [Two workflows](#ci), 15–35 minutes |
+| CI | [Two workflows](#ci) on Linux and Windows, 15–35 minutes. Red means a fault. macOS is tested by you, before the push. The merge does not wait for CI, the Issue does: let the end of the run wake you, close on green, repair a red one at once |
 | Verification | `verify-app` with [verify.md](verify.md) |
 | Tests | [testing.md](testing.md) |
-| Implementers of a spec | One at a time that builds: in the checkout, on its own branch from the integration branch, merged before the next starts. Beside it up to two whose tickets need no build, in worktrees |
+| Work of several tasks | A queue: one task, one thread, one builder, merged before the next starts. No specs with implementers here: one `target/` lets only one agent build |
 | Shared between sessions | `target/`; the two slots for heavy commands of this Mac, `agent-heavy --status`; the owner's Herdr, [never touched](../../AGENTS.md#the-owners-herdr-is-running) |
 
 ## Workplace
@@ -20,6 +22,7 @@ The `pipeline` skill holds the order of work. Here is what this project decides.
 A build takes 25–60 GB, so there is one `target/`, in the primary checkout, and whoever builds works there on a task branch.
 
 - The checkout has uncommitted files, commits that are not on `origin/master` and not on a pushed branch of a `waiting` Issue, or a `cargo` at work → another session holds it. Leave its files, branch and `target/`: two builds in one `target/` also swap the engine under each other's tests. Take a task that needs no build, or tell the owner the checkout is held and wait.
+- On Show, or when you hand over a finished task, everything is on a pushed branch, the card's text is on the Issue, and the checkout is back on a clean `master`.
 - A change without a build, such as documents, scripts or instructions, goes into a worktree `~/Worktrees/herdr-native/<task>` at any time.
 - The owner wants a second build at once → such a worktree with its own `target/`, when `df -h ~` shows 80 GB free. `git submodule update --init` first: the terminal library is a submodule.
 
@@ -27,9 +30,11 @@ A build takes 25–60 GB, so there is one `target/`, in the primary checkout, an
 
 `export RUSTUP_TOOLCHAIN=1.95.0`, the version of CI: another clippy finds other things. `herdr-app` needs Zig 0.16.0 on `PATH` or named in `ZIG`, the scripts need Bun.
 
+While working run only the tests of what you touch: `cargo test --locked -p <crate> <name>`. The table is for once, on the last commit before the merge; after a fix from the review repeat only what the fix touched.
+
 | Changed | Run |
 | --- | --- |
-| Any Rust | `scripts/check-native --fix` formats our files alone, where a plain `cargo fmt` rewrites Herdr's. Then `agent-heavy -- scripts/check-native --cost`: formatting, clippy, tests in both themes, budgets. The budgets are checked only here, a shared runner is too uneven for them |
+| Any Rust | `scripts/check-native --fix` formats our files alone, where a plain `cargo fmt` rewrites Herdr's. Then `agent-heavy -- scripts/check-native --cost`: formatting, clippy, tests, budgets. The dark theme runs here when drawing differs from `origin/master`, Linux in CI always runs both. The budgets are checked only here, a shared runner is too uneven for them |
 | `src/`, `crates/herdr-shell`, `crates/ghostty-sys`, `vendor/` | Also `agent-heavy -- cargo test --locked -p herdr-app --features native --bin herdr-app`; terminals: `agent-heavy -- scripts/test-native-terminal` |
 | `defaults/`, `api/`, `scripts/*.ts` | `bun install --frozen-lockfile && bun run test:scripts`, two minutes, no build |
 | Installing, updating, packaging, `crates/refresh` | Also `agent-heavy -- scripts/test-native-updates` |
@@ -43,18 +48,22 @@ A build takes 25–60 GB, so there is one `target/`, in the primary checkout, an
 `native` holds our crates, `ci` the app this fork grew from. A push that changes only `docs/native/` or `AGENTS.md` starts neither.
 
 ```sh
-for w in native ci; do gh run list --workflow $w.yml --commit "$(git rev-parse HEAD)" --json databaseId,status,conclusion; done
-gh run view <id> --json jobs --jq '.jobs[] | [.name, .conclusion] | @tsv'
+for w in native ci; do gh run list --workflow $w.yml --event push --commit "$(git rev-parse HEAD)" --json databaseId,status,conclusion; done
 ```
 
-Judge the jobs, not the run:
+A run is one answer. **Red means a fault**, in the code or in the check: find it with `gh run view <id> --log-failed` and repair it before anything else lands. A test leaves only with the reason why nobody needs it. `cancelled` means that a newer push took its place: follow that one.
 
-- A Mac job that is `cancelled` after 15 minutes without a step never got a runner. It says nothing about the change and still turns the run red: the checks above on this Mac stand in for it. Name it in the report.
-- A job that failed before your commit in the same step is not yours: name it. A new failure is.
+The Mac jobs start by hand, before a release and when a change touches what only they show: the package on Intel, the phone simulator, the hidden window and the clipboard of a clean macOS. A push waits for neither.
+
+```sh
+for w in native ci; do gh workflow run $w.yml --ref <branch> -f mac=true; done
+```
+
+GitHub often has no free Mac and cancels such a job after 15 minutes without a step: only this red says nothing about the change. Start it again later.
 
 ## Routes
 
-Always full here, besides the common list:
+Full here even in a draft, besides the common list, because it can lose a chat or send it to the wrong agent:
 
 - the journal and its migrations, `crates/engine/src/journal*`: it holds a person's only copy of a chat;
 - hosts, recovery and whatever ends a process: `host*`, `kin*`, `chat*` of the engine;
@@ -74,7 +83,7 @@ Always full here, besides the common list:
 
 ## Release
 
-There is none: `master` is the working version, and nobody uses a published build. The workflow that signs and publishes one was removed with Herdr's `release.yml`, while [the installer](../native/updates.md) accepts only signed packages. «Выпусти» → say this and ask whether to build the release workflow.
+There is none: `master` is the working version, and nobody uses a published build. The workflow that signs and publishes one was removed with Herdr's `release.yml`, while [the installer](../native/updates.md) accepts only signed packages. «Выпусти» → say this and ask whether to build the release workflow. It takes a commit whose [Mac jobs](#ci) are green.
 
 A copy for the owner to try, which installs nothing: `agent-heavy -- scripts/try-native`, with imports as in [the trial](../native/architecture.md#temporary-mac-trial-with-local-agents). Its agents are the real ones and cost money.
 

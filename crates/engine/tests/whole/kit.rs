@@ -703,8 +703,6 @@ fn only_the_thread_on_screen_can_show_a_file() {
 
 #[test]
 fn viewer_aliases_keep_the_calling_session_and_fall_back_to_the_real_program() {
-    use std::os::unix::fs::PermissionsExt;
-
     let rig = Rig::new("kit-viewer", USUAL);
     let mut view = rig.view();
     view.begin(&rig, "codex");
@@ -727,9 +725,8 @@ fn viewer_aliases_keep_the_calling_session_and_fall_back_to_the_real_program() {
     let real = rig.root.join("editors");
     std::fs::create_dir(&real).unwrap();
     for name in ["code", "open"] {
-        let program = real.join(name);
-        std::fs::write(&program, "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 23\n").unwrap();
-        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let body = "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 23\n";
+        script(&real.join(name), body);
     }
     let file = "order form.txt";
     for name in [file, "shop.dmg", "shop.app"] {

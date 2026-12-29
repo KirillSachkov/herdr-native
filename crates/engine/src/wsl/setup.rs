@@ -156,17 +156,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn wsl_connect_finds_the_windows_command_under_a_unicode_profile() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         let launch = root.join("Чай с мятой/.local/bin/herdr-native.ps1");
         fs::create_dir_all(launch.parent().unwrap())?;
-        let shell = |name, contents: &str| -> Result<()> {
-            let at = root.join(name);
-            fs::write(&at, format!("#!/bin/sh\nset -eu\n{contents}\n"))?;
-            fs::set_permissions(at, fs::Permissions::from_mode(0o700))?;
-            Ok(())
+        let shell = |name, contents: &str| {
+            let body = format!("#!/bin/sh\nset -eu\n{contents}\n");
+            crate::test_script::write(&root.join(name), &body);
         };
         shell(
             "powershell.exe",
@@ -182,14 +179,14 @@ case "$3" in
   *) exit 1 ;;
 esac
 "#,
-        )?;
+        );
         shell(
             "wslpath",
             r#"
 [ "$1" = -a ] && [ "$2" = -u ] && [ "$3" = 'C:\Users\Чай с мятой\.local\bin\herdr-native.ps1' ] || exit 1
 printf '%s' "$HOME/Чай с мятой/.local/bin/herdr-native.ps1"
 "#,
-        )?;
+        );
         let mut command = Command::new("/bin/sh");
         command
             .arg(concat!(

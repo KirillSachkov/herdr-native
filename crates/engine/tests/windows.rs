@@ -31,6 +31,32 @@ fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> Result<T> {
     }
 }
 
+/// Without this answer the chat would only say that the host is silent.
+#[test]
+fn a_host_names_the_linux_it_cannot_reach() -> Result<()> {
+    let trial = Trial::new()?;
+    let home = client::Home::at(trial.state.clone())?;
+    client::create_private(&client::wsl::marker(&home), b"Missing-shop")?;
+    let mut command = trial.program(ENGINE);
+    command
+        .args(["host", "c1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut host = jobs::spawn(&mut command)?;
+    // More than a pipe holds: the engine must not be left writing.
+    let mut request = host.stdin.take().context("stdin")?;
+    request.write_all(&vec![b' '; 256 * 1024])?;
+    drop(request);
+    let mut told = String::new();
+    BufReader::new(host.stdout.take().context("stdout")?).read_line(&mut told)?;
+    ensure!(
+        told.contains("Cannot reach WSL distribution Missing-shop"),
+        "{told}"
+    );
+    ensure!(!host.wait()?.success());
+    Ok(())
+}
+
 struct Trial {
     root: tempfile::TempDir,
     state: PathBuf,

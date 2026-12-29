@@ -3,13 +3,11 @@
 use anyhow::Result;
 use client::wsl::Machine;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-#[test]
-fn wsl_transport_keeps_distribution_paths_arguments_and_bytes() -> Result<()> {
-    let dir = tempfile::Builder::new().prefix("test shop ").tempdir()?;
-    let program = dir.path().join("Shop Чай.exe");
+fn peer(dir: &Path) -> Result<PathBuf> {
+    let program = dir.join("Shop Чай.exe");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/wsl_peer.rs");
     assert!(
         Command::new("rustc")
@@ -19,7 +17,46 @@ fn wsl_transport_keeps_distribution_paths_arguments_and_bytes() -> Result<()> {
             .status()?
             .success()
     );
+    Ok(program)
+}
 
+#[test]
+fn wsl_refusal_repeats_the_look_once_and_then_names_the_reason() -> Result<()> {
+    let dir = tempfile::Builder::new().prefix("test shop ").tempdir()?;
+    let program = peer(dir.path())?;
+    let look = |plan: &str| -> Result<(Result<Machine>, u64)> {
+        let calls = dir.path().join("calls");
+        std::fs::write(dir.path().join("plan"), plan)?;
+        std::fs::write(&calls, "")?;
+        let guest = Machine::probe(program.clone(), "Shop Чай", &["codex"]);
+        Ok((guest, calls.metadata()?.len()))
+    };
+    let (guest, calls) = look("1")?;
+    assert!(guest?.program("codex").is_some());
+    assert_eq!(calls, 2);
+
+    let (guest, calls) = look("2")?;
+    let error = format!("{:#}", guest.err().unwrap());
+    assert!(
+        error.contains("Shop Чай")
+            && error.contains("Tried twice: wsl.exe refused")
+            && error.contains(": Element not found."),
+        "{error}"
+    );
+    assert_eq!(calls, 2);
+
+    // Linux started and failed: that answer is final.
+    let (guest, calls) = look("failed")?;
+    let error = format!("{:#}", guest.err().unwrap());
+    assert!(!error.contains("refused"), "{error}");
+    assert_eq!(calls, 1);
+    Ok(())
+}
+
+#[test]
+fn wsl_transport_keeps_distribution_paths_arguments_and_bytes() -> Result<()> {
+    let dir = tempfile::Builder::new().prefix("test shop ").tempdir()?;
+    let program = peer(dir.path())?;
     let guest = Machine::probe(program.clone(), "Shop Чай", &["codex"])?;
     assert_eq!(
         guest.program("codex").as_deref(),

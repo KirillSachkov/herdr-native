@@ -318,6 +318,12 @@ mod tests {
         assert!(remove_stale(&other).is_err());
         assert!(other.exists());
         drop(listener);
+        // A process another test is starting can hold a copy until its exec.
+        let by = Instant::now() + Duration::from_secs(5);
+        while UnixStream::connect(&other).is_ok() {
+            assert!(Instant::now() < by, "the closed listener still answers");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         remove_stale(&other).unwrap();
         assert!(!other.exists());
         let ordinary = root.path().join(WATCH);

@@ -30,8 +30,13 @@ def mac_files(root, work):
     resources.mkdir(parents=True)
     for n in (16, 32, 128, 256, 512):
         for size, suffix in ((n, ""), (2 * n, "@2x")):
-            run("rsvg-convert", "-w", str(size), "-h", str(size), HERE / "assets/native.svg",
-                "-o", icons / f"icon_{n}x{n}{suffix}.png")
+            source, icon = HERE / "assets/native.svg", icons / f"icon_{n}x{n}{suffix}.png"
+            if shutil.which("rsvg-convert"):
+                run("rsvg-convert", "-w", str(size), "-h", str(size), source, "-o", icon)
+            else:
+                # Part of macOS. Homebrew builds librsvg from source on Intel.
+                run("sips", "-s", "format", "png", "-z", str(size), str(size), source, "--out", icon,
+                    stdout=subprocess.DEVNULL)
     run("iconutil", "-c", "icns", icons, "-o", resources / "Native.icns")
     info = dict(CFBundleName="Herdr Native", CFBundleExecutable="herdr-native",
                 CFBundleIconFile="Native.icns", CFBundleIdentifier="dev.herdr-native.desk",
@@ -109,6 +114,8 @@ def package(tag, destination, *, repo=REPOSITORY, built=None, error=sys.exit):
         info = dict(format=1, repo=repo, tag=tag, wire=wire, target=name + ".zip")
         (root / "build.json").write_text(json.dumps(info))
         if os_name == "macos":
+            # The bundle signs its own program. The linker signs the others on ARM64 only.
+            run("codesign", "--force", "--sign", "-", programs / "window", programs / "herdr-native-engine")
             run("codesign", "--force", "--sign", "-", root / "Herdr Native.app")
             run("codesign", "--verify", "--deep", "--strict", root / "Herdr Native.app")
         env = dict(PATH="/usr/bin:/bin", HOME=tmp, HC_SESSION=f"test-{os.getpid()}",

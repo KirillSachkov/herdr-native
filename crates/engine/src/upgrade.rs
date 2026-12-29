@@ -7,6 +7,7 @@ use client::{Home, agent_profile::Profile, place::wire};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 mod detect;
 use detect::{Machine, Method, Plan};
@@ -61,14 +62,7 @@ fn interactive(folder: &str, id: &str, say: Words) -> Result<bool> {
     crate::wsl::activate(&home)?;
     let agent = Agent::find(id).context("Unknown agent")?;
     let machine = Machine::current().context("No home directory")?;
-    let lookup = || {
-        if let Some(guest) = machine.guest {
-            let selected = client::wsl::assigned(&home).ok()??;
-            if !selected.eq_ignore_ascii_case(guest.paths.name()?) {
-                return None;
-            }
-            guest.refresh(&crate::wsl::names()).ok()?;
-        }
+    let find = || {
         let path = crate::programs::find(agent.id())?;
         path.to_str()?;
         #[cfg(unix)]
@@ -76,6 +70,18 @@ fn interactive(folder: &str, id: &str, say: Words) -> Result<bool> {
             return Some(wire(&Path::new(&machine.home).join(relative)));
         }
         Some(wire(&path))
+    };
+    let lookup = || {
+        if let Some(guest) = machine.guest {
+            let selected = client::wsl::assigned(&home).ok().flatten();
+            let own = guest.paths.name();
+            if !matches!((selected, own), (Some(name), Some(own)) if name.eq_ignore_ascii_case(own))
+            {
+                return Ok(None);
+            }
+            guest.refresh(&crate::wsl::names())?;
+        }
+        Ok(find())
     };
     update(&home, &machine, agent, lookup, say, |prompt| {
         print!("{prompt}");
@@ -110,11 +116,28 @@ fn lists_update(help: &str) -> bool {
         .any(|command| command == "update" || command.starts_with("update  "))
 }
 
+/// What a command says about itself. A failed one or a flood says nothing.
+fn printed(command: &mut Command) -> Result<Vec<u8>> {
+    const LIMIT: u64 = 128 * 1024;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut body = Vec::new();
+    let pipe = child.stdout.take().expect("piped");
+    let read = pipe.take(LIMIT + 1).read_to_end(&mut body);
+    if !child.wait()?.success() || read? as u64 > LIMIT {
+        body.clear();
+    }
+    Ok(body)
+}
+
 fn update(
     home: &Home,
     machine: &Machine,
     agent: Agent,
-    lookup: impl Fn() -> Option<String>,
+    lookup: impl Fn() -> Result<Option<String>>,
     say: Words,
     confirm: impl FnOnce(&str) -> Result<bool>,
 ) -> Result<bool> {
@@ -125,7 +148,7 @@ fn update(
             "{}", say.pick("This agent has a custom or unreadable profile. Update it with its original installer.", "У агента свой профиль запуска или его не удалось прочитать. Обновите программу исходным установщиком.")
         );
         let path =
-            lookup().context(say.pick("Agent not found.", "Программа агента не найдена."))?;
+            lookup()?.context(say.pick("Agent not found.", "Программа агента не найдена."))?;
         machine.inspect(agent, &path).with_context(|| {
             format!(
                 "{}\n{}",
@@ -176,25 +199,17 @@ fn update(
     if plan.method == Method::Codex {
         // Older versions can treat a positional 'update' as a prompt.
         // Never feed help text to a shell or use it to select arguments.
-        let mut help = machine
-            .command(&plan, work.path(), &["--help".into()])?
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        const LIMIT: u64 = 128 * 1024;
-        let mut body = Vec::new();
-        let read = help
-            .stdout
-            .take()
-            .expect("piped")
-            .take(LIMIT + 1)
-            .read_to_end(&mut body);
-        let status = help.wait()?;
+        let mut help = machine.command(&plan, work.path(), &["--help".into()])?;
+        let body = match machine.guest {
+            // Help changes nothing, so a refusal of wsl.exe may repeat it.
+            Some(_) => match client::wsl::ask(&mut help, Duration::from_secs(60)) {
+                Err(why) if why.is::<client::wsl::Refused>() => return Err(why),
+                said => said.unwrap_or_default(),
+            },
+            None => printed(&mut help)?,
+        };
         ensure!(
-            read? as u64 <= LIMIT
-                && status.success()
-                && lists_update(&String::from_utf8_lossy(&body)),
+            lists_update(&String::from_utf8_lossy(&body)),
             "{}",
             say.pick(
                 "This Codex version does not advertise an update command.",

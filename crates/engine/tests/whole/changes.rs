@@ -86,7 +86,6 @@ fn a_window_hears_of_changes_and_reads_only_what_it_asks_for() {
 
 #[test]
 fn a_slow_checkout_does_not_hold_up_another_request_from_the_same_window() {
-    use std::os::unix::fs::PermissionsExt;
     let rig = Rig::new("slow-changes", USUAL);
     let shop = rig.root.join("work");
     git(&shop, &["init", "-q", "-b", "main"]);
@@ -99,7 +98,7 @@ fn a_slow_checkout_does_not_hold_up_another_request_from_the_same_window() {
     let pending = rig.root.join("agent/hold");
     let blocked = rig.root.join("agent/reading");
     std::fs::write(&pending, []).unwrap();
-    std::fs::write(
+    script(
         &proxy,
         r#"#!/bin/sh
 case " $* " in
@@ -114,9 +113,7 @@ case " $* " in
 esac
 exec /usr/bin/git "$@"
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(proxy, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let folder = shop.to_string_lossy().into_owned();
     assert_eq!(
         view.ask(Request::Changes {

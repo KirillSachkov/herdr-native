@@ -226,7 +226,16 @@ esac''')
         cfg["XDG_RUNTIME_DIR"] = str(home)
 
     def run(*words, ok=True, env=cfg):
-        result = subprocess.run(words, cwd=home, env=env, timeout=90, capture_output=True, text=True)
+        start = time.monotonic()
+        try:
+            # A hosted Intel Mac needs minutes for what takes seconds elsewhere.
+            result = subprocess.run(words, cwd=home, env=env, timeout=300, capture_output=True, text=True)
+        except subprocess.TimeoutExpired as hung:
+            print("No end in sight:", *words, hung.stdout, hung.stderr, sep="\n", flush=True)
+            raise
+        took = time.monotonic() - start
+        if took > 20:
+            print(f"{took:.0f} s:", *words, flush=True)
         if (result.returncode == 0) != ok:
             raise RuntimeError((str(words[0]), result.stdout, result.stderr))
         return result.stdout + result.stderr

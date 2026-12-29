@@ -24,6 +24,19 @@ fn main() {
         ]
     );
     assert_eq!(args[8], "herdr-native");
+    // The test says how many calls wsl.exe refuses, or that Linux fails.
+    let beside = |name| std::env::current_exe().unwrap().with_file_name(name);
+    if let Ok(plan) = std::fs::read_to_string(beside("plan")) {
+        let calls = std::fs::read(beside("calls")).unwrap_or_default().len() + 1;
+        std::fs::write(beside("calls"), vec![b'.'; calls]).unwrap();
+        if plan == "failed" {
+            std::process::exit(1);
+        }
+        if calls <= plan.parse().unwrap() {
+            println!("Element not found.");
+            std::process::exit(-1);
+        }
+    }
     if args[9] == "codex" {
         assert_eq!(args.len(), 10);
         assert!(std::env::var("WSLENV").unwrap_or_default().is_empty());

@@ -1344,7 +1344,9 @@ mod tests {
             .take()
             .unwrap()
             .write_all(b"Write-Output ('shop ' + 'ready')\r\nexit 0\r\n");
-        let until = Instant::now() + Duration::from_secs(15);
+        // Only a hang may end this. PowerShell 5.1 on GitHub's Windows ARM64
+        // spends 18–30 s of processor time on loading its first module.
+        let until = Instant::now() + Duration::from_secs(120);
         while child.try_wait()?.is_none() {
             if Instant::now() >= until {
                 let _ = child.kill();

@@ -22,9 +22,17 @@ fi
 if [ "$name" = task-kit ] && [ $# -eq 1 ]; then "$HERDR_KIT_STATE/agent/bin/kit" threads; fi
 "#;
 
+/// Written by another process. One that a parallel test is starting would
+/// keep our own handle open, and Linux runs no file that is open for writing.
 fn executable(path: &Path, text: &str) -> Result<()> {
-    fs::write(path, text)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    let write = "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"";
+    let mut writer = Command::new("/bin/sh");
+    writer.args(["-c", write, "sh"]).arg(path).arg(text);
+    ensure!(
+        writer.status()?.success(),
+        "Cannot write {}",
+        path.display()
+    );
     Ok(())
 }
 
