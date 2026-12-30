@@ -41,7 +41,14 @@ def configure(zig, target, studio, sdk):
     with target.open("x", encoding="utf-8", newline="\n") as out:
         for key, path in chosen.items():
             print(f"{key}={path}", file=out)
-    subprocess.run([zig, "libc", target, "-target", "aarch64-windows-msvc"], check=True)
+    # The x64 host has hung validating this file on the ARM64 runner.
+    # Retry only a timeout, never a rejected toolset.
+    command = [zig, "libc", target, "-target", "aarch64-windows-msvc"]
+    try:
+        subprocess.run(command, check=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        print("::warning::Zig libc validation timed out after 60 s. Retrying once.", flush=True)
+        subprocess.run(command, check=True, timeout=60)
     print("Zig ARM64 toolset", chosen["sys_include_dir"], chosen["kernel32_lib_dir"])
 
 

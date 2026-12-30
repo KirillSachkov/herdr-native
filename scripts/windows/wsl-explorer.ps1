@@ -2,7 +2,8 @@
 # The token in its test files is independent of the distribution name.
 function Assert-HerdrWslGuest {
     $name = $env:HERDR_TEST_WSL
-    if ($env:HERDR_TEST_WSL_EXPLORER -cne '1' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
+    if ($env:HERDR_TEST_WSL_EXPLORER -cne '1' -or
+        $env:GITHUB_EVENT_NAME -cnotin @('schedule', 'workflow_dispatch') -or
         $name -cnotmatch '^hn-wsl-[0-9a-f]{32}$' -or $env:WSLENV -or
         $env:HC_SESSION -cne "test-clipboard-$($name.Substring(7))" -or
         $env:TEMP -cne $env:TMP -or $env:TEMP -cnotmatch '^[A-Za-z]:\\.+\\hn-wsl-[a-z0-9_-]+$' -or

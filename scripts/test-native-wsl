@@ -203,7 +203,7 @@ printf '[automount]\\nroot = /volumes/\\n' >/etc/wsl.conf
 def main():
     if (len(sys.argv) != 1 or sys.platform != "win32" or os.getenv("RUNNER_OS") != "Windows"
             or os.getenv("RUNNER_ARCH") != "X64" or os.getenv("GITHUB_ACTIONS") != "true"
-            or os.getenv("GITHUB_EVENT_NAME") != "push"
+            or os.getenv("GITHUB_EVENT_NAME") not in ("schedule", "workflow_dispatch")
             or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"):
         raise SystemExit("This check requires a fresh GitHub-hosted Windows x64 runner")
     os.chdir(HERE)
