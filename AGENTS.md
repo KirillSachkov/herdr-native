@@ -11,7 +11,7 @@ If `AGENTS.local.md` exists, read it too: where things are on this computer.
 | Task | Start here |
 | --- | --- |
 | Any work | Its Issue and [the goal and principles](docs/agents/compass.md). What is proven and known gaps: [docs/native/plan.md](docs/native/plan.md) |
-| Build, fix or change anything, merge upstream, release | The `pipeline` skill with [the settings](docs/agents/project-settings.md), both and the Issue read again after a compaction |
+| Build, fix or change anything, merge, release | The `pipeline` skill with [the settings](docs/agents/project-settings.md), both and the Issue read again after a compaction |
 | Discuss or plan a change, a choice of behaviour, looks or scope | [Words and decisions](docs/agents/domain.md) |
 | Record a task or an idea, take the next one | [Issue tracker](docs/agents/issue-tracker.md). A skill names a label such as `ready-for-agent` → [its label here](docs/agents/triage-labels.md) |
 | What herdr-kit does and what of it is here already | `scripts/parity open` for unfinished rows, `scripts/parity list` for codes, `scripts/parity TH` for one area |
@@ -40,7 +40,7 @@ This Mac runs the ordinary Herdr with herdr-kit all day, and the agent working h
 
 ## Ask the owner first
 
-Publishing a release or an installer, installing over the ordinary Herdr, writing to upstream (issues, pull requests), a paid or outside service, changing the repository's settings, deleting what you did not create.
+Check [decisions reserved to the owner](docs/agents/project-settings.md#the-owner-decides-also) before acting.
 
 ## Where to write
 

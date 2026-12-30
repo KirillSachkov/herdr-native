@@ -5,9 +5,9 @@ The `pipeline` skill holds the order of work. Here is what this project decides.
 | Question | Here |
 | --- | --- |
 | Stage | Draft: nobody works in a build yet |
-| Merge | Live: merge by itself. The [trial build](https://github.com/KirillSachkov/herdr-native/issues/9) is the one Show |
+| Merge | Merge automatically after checks and review. The [trial build](https://github.com/KirillSachkov/herdr-native/issues/9) is the one Show |
 | Goal and principles | [compass.md](compass.md) |
-| After the merge | Nothing: `master` is the working version, [nobody uses a build](#release) |
+| After the merge | No deployment or [release](#release). Delivery ends on `master` after green [CI](#ci), even for a draft |
 | Delivery | Main: a task branch, rebased on fresh `origin/master`, then `git push origin HEAD:master` as a fast-forward. A rebase without conflicts keeps the review and the verification; repeat the checks when it brought code. Push a finished change once: each push cancels the previous `native` run. A commit that touches `.github/workflows` needs the login of `gh`: `git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin HEAD:master` |
 | Workplace | [One builder at a time](#workplace) |
 | Checks | [Below](#checks) |
@@ -92,7 +92,7 @@ Full here even in a draft, besides the common list, because it can lose a chat o
 - Dropping an ability of herdr-kit, or doing it differently from its agreed look.
 - Raising a [budget](../native/architecture.md#budgets).
 - Taking what [features.md](../native/research/features.md) marks `ask` or `no`.
-- Everything under [Ask the owner first](../../AGENTS.md#ask-the-owner-first).
+- Publishing a release or an installer, installing over the ordinary Herdr, writing to upstream (issues, pull requests), a paid or outside service, changing the repository's settings, deleting what you did not create.
 
 ## Release
 
