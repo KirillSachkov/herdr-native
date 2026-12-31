@@ -5,9 +5,9 @@ The `pipeline` skill holds the order of work. Here is what this project decides.
 | Question | Here |
 | --- | --- |
 | Stage | Draft: nobody works in a build yet |
-| Merge | Merge automatically after checks and review. The [trial build](https://github.com/KirillSachkov/herdr-native/issues/9) is the one Show |
+| Merge | **Show by default** for «сделай» and «реализуй». After checks, review and verification, show the result and evidence, set [`waiting`](issue-tracker.md) and stop before merging. On «сделай и влей» or «вливай», merge the checked change without asking again. The [trial](https://github.com/KirillSachkov/herdr-native/issues/9) still needs owner acceptance |
 | Goal and principles | [compass.md](compass.md) |
-| After the merge | No deployment or [release](#release). Delivery ends on `master` after green [CI](#ci), even for a draft |
+| After the merge | Pushing `master` starts [CI](#ci). Updating a checkout makes its instructions available to new sessions there. No automatic installation, deployment or [release](#release). Delivery ends on `master` after green `native`, even for a draft |
 | Delivery | Main: a task branch, rebased on fresh `origin/master`, then `git push origin HEAD:master` as a fast-forward. A rebase without conflicts keeps the review and the verification; repeat the checks when it brought code. Push a finished change once: each push cancels the previous `native` run. A commit that touches `.github/workflows` needs the login of `gh`: `git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin HEAD:master` |
 | Workplace | [One builder at a time](#workplace) |
 | Checks | [Below](#checks) |
@@ -96,7 +96,9 @@ Full here even in a draft, besides the common list, because it can lose a chat o
 
 ## Release
 
-There is none: `master` is the working version, and nobody uses a published build. The workflow that signs and publishes one was removed with Herdr's `release.yml`, while [the installer](../native/updates.md) accepts only signed packages. «Выпусти» → say this and ask whether to build the release workflow. It takes a commit whose [Mac jobs](#ci) are green.
+Release, install or deploy only on an explicit request for that action. «Влей без выпуска» allows the checked merge here. If a merge would automatically publish a build, stop before merging under that restriction.
+
+There is no release workflow. `master` is the working version, and nobody uses a published build. The workflow that signs and publishes one was removed with Herdr's `release.yml`, while [the installer](../native/updates.md) accepts only signed packages. «Выпусти» → say this and ask whether to build the release workflow. It takes a commit whose [Mac jobs](#ci) are green.
 
 A copy for the owner to try, which installs nothing: `agent-heavy -- scripts/try-native`, with imports as in [the trial](../native/architecture.md#temporary-mac-trial-with-local-agents). Its agents are the real ones and cost money.
 

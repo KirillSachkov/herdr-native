@@ -19,4 +19,4 @@ In order: the first that fits decides.
 3. **The owner's present setup over a cleaner design:** themes, layout, keys, wording stay as they are. (26.12.2026)
 4. **Native and smooth over quick to write.** A broken budget stops the feature. (25.12.2026)
 5. **A small hook over a change in Herdr's own files.** Merges of upstream stay clean. (25.12.2026)
-6. **Finished over more.** A proved task is merged the same day; a case nobody reported and that loses nothing waits. (29.12.2026)
+6. **Finished over more.** Show a proved result the same day, or merge it when [authorized](project-settings.md). A case nobody reported and that loses nothing waits. (30.12.2026)
